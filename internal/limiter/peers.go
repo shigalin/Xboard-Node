@@ -30,10 +30,14 @@ type TCPPeers map[TCPSource]TCPPeer
 type TCPPeer struct {
 	Silent     time.Duration // since the client last acknowledged anything
 	Unanswered int           // data retransmissions and keepalive probes in a row
+	// A client can connect to several addresses of the node from the same port.
+	// Nothing is known then: a session can belong to either connection.
+	Ambiguous bool
+	local     netip.Addr
 }
 
-func (p TCPPeer) connected() bool { return p.Silent <= PeerStale }
+func (p TCPPeer) connected() bool { return !p.Ambiguous && p.Silent <= PeerStale }
 
 // gone requires failed attempts as well: a connection that nothing was sent
 // on, not even a probe, has been silent for no reason to worry.
-func (p TCPPeer) gone() bool { return p.Silent > PeerStale && p.Unanswered >= 2 }
+func (p TCPPeer) gone() bool { return !p.Ambiguous && p.Silent > PeerStale && p.Unanswered >= 2 }

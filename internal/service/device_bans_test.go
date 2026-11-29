@@ -30,6 +30,40 @@ func (p *recoveringBanControlPlane) SyncDeviceBans(context.Context, map[int]int6
 	return &panel.DeviceBans{Bans: map[int]int64{42: time.Now().Add(3 * time.Minute).UnixMilli()}, Duration: 7 * time.Minute}, nil
 }
 
+// A panel that cannot be reached at startup still gets the violations from
+// before the first answer. One without device bans leaves the node on its own.
+func TestViolationsBeforeTheFirstBanSyncAreReported(t *testing.T) {
+	for name, test := range map[string]struct {
+		first error
+		want  bool
+	}{"failed": {errors.New("unavailable"), true}, "not supported": {nil, false}} {
+		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}
+		cp := &coldBanControlPlane{kernelTestControlPlane: &kernelTestControlPlane{node: panel.NodeConfig{Protocol: "vless"}, kcfg: cfg.Kernel}, first: test.first}
+		s := NewWithControlPlane(cfg, cp)
+		if err := s.initialSetup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.devices.Acquire(42, "", "192.0.2.1", 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.devices.Acquire(42, "", "192.0.2.2", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
+			t.Fatalf("%s: second device: %v", name, err)
+		}
+		if reports, _ := s.devices.PendingDeviceBans(); (reports[42] > 0) != test.want {
+			t.Errorf("%s: pending reports %v", name, reports)
+		}
+	}
+}
+
+type coldBanControlPlane struct {
+	*kernelTestControlPlane
+	first error
+}
+
+func (p *coldBanControlPlane) SyncDeviceBans(context.Context, map[int]int64, time.Duration) (*panel.DeviceBans, error) {
+	return nil, p.first
+}
+
 func TestDeviceBanSyncFailureDoesNotAbortStartupAndCanRecover(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}

@@ -454,6 +454,7 @@ func (s *Service) initialSetup(ctx context.Context) error {
 		cancel()
 		if err != nil {
 			nlog.Core().Warn("initial device ban sync failed; continuing startup", "error", err)
+			s.devices.ExpectDeviceBans()
 		} else if bans != nil {
 			s.devices.ApplyDeviceBans(bans.Bans)
 			s.devices.SetBanDuration(bans.Duration)

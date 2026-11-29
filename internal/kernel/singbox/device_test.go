@@ -236,6 +236,12 @@ func TestSourceIsTheConnectionsOwnPort(t *testing.T) {
 	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
 		t.Errorf("source after a port change = %v", got)
 	}
+	// FakeIP replaces the port with the one the client asked for.
+	tracker.SetListener(&model.NodeSpec{ServerPort: 443})
+	metadata.OriginDestination.Port, metadata.FakeIP = 80, true
+	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
+		t.Errorf("source of a FakeIP request = %v", got)
+	}
 }
 
 // Sessions from before and after a reload that moves the listener are looked

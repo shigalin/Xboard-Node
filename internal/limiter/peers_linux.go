@@ -22,6 +22,7 @@ const (
 	offsetofLastAckRecv  = 56 // milliseconds
 	offsetofDiagSrcPort  = 4
 	offsetofDiagDestPort = 6
+	offsetofDiagSrc      = 8
 	offsetofDiagDest     = 24
 )
 
@@ -102,11 +103,14 @@ func addTCPPeer(data []byte, port uint16, peers TCPPeers) {
 	if len(data) < sizeofDiagMsg || binary.BigEndian.Uint16(data[offsetofDiagSrcPort:]) != port {
 		return
 	}
-	addr := netip.AddrFrom16([16]byte(data[offsetofDiagDest:])).Unmap()
-	if data[0] == syscall.AF_INET {
-		addr = netip.AddrFrom4([4]byte(data[offsetofDiagDest:]))
+	address := func(offset int) netip.Addr {
+		if data[0] == syscall.AF_INET {
+			return netip.AddrFrom4([4]byte(data[offset:]))
+		}
+		return netip.AddrFrom16([16]byte(data[offset:])).Unmap()
 	}
-	peer := TCPSource{Port: port, Client: netip.AddrPortFrom(addr, binary.BigEndian.Uint16(data[offsetofDiagDestPort:]))}
+	local := address(offsetofDiagSrc)
+	peer := TCPSource{Port: port, Client: netip.AddrPortFrom(address(offsetofDiagDest), binary.BigEndian.Uint16(data[offsetofDiagDestPort:]))}
 	for attrs := data[sizeofDiagMsg:]; len(attrs) >= syscall.SizeofRtAttr; {
 		length := int(binary.NativeEndian.Uint16(attrs))
 		if length < syscall.SizeofRtAttr || length > len(attrs) {
@@ -114,7 +118,11 @@ func addTCPPeer(data []byte, port uint16, peers TCPPeers) {
 		}
 		if binary.NativeEndian.Uint16(attrs[2:]) == inetDiagInfo {
 			if info := attrs[syscall.SizeofRtAttr:length]; len(info) >= offsetofLastAckRecv+4 {
+				// The same connection can be listed twice if the table changes.
+				previous, listed := peers[peer]
 				peers[peer] = TCPPeer{
+					Ambiguous:  previous.Ambiguous || (listed && previous.local != local),
+					local:      local,
 					Silent:     time.Duration(binary.NativeEndian.Uint32(info[offsetofLastAckRecv:])) * time.Millisecond,
 					Unanswered: int(info[offsetofRetransmits]) + int(info[offsetofProbes]),
 				}

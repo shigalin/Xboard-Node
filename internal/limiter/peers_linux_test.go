@@ -3,6 +3,7 @@ package limiter
 import (
 	"net"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -62,6 +63,48 @@ func TestReadTCPPeersListsOnlyTheClientsOfThePort(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		if peers, err = ReadTCPPeers(port); err != nil || len(peers) != 0 {
 			t.Fatalf("%s: peers = %v, %v after the client closed", address, peers, err)
+		}
+	}
+}
+
+// Both connections have the same client end, so a session cannot be told to
+// belong to one of them.
+func TestReadTCPPeersMarksConnectionsToSeveralAddressesOfTheNode(t *testing.T) {
+	listener, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+		}
+	}()
+	port := netip.MustParseAddrPort(listener.Addr().String()).Port()
+	var client *net.TCPAddr
+	for i, address := range []string{"127.0.0.2", "127.0.0.3", "127.0.0.4"} {
+		dialer := net.Dialer{Control: func(_, _ string, conn syscall.RawConn) error {
+			return conn.Control(func(fd uintptr) { syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1) })
+		}}
+		if client != nil {
+			dialer.LocalAddr = client
+		} else {
+			dialer.LocalAddr = &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+		}
+		conn, err := dialer.Dial("tcp4", net.JoinHostPort(address, portOf(listener.Addr())))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		client = conn.LocalAddr().(*net.TCPAddr)
+		peers, err := ReadTCPPeers(port, port) // listing one twice is not two connections
+		source := TCPSource{Port: port, Client: netip.MustParseAddrPort(client.String())}
+		if peer, ok := peers[source]; err != nil || !ok || len(peers) != 1 || peer.Ambiguous != (i > 0) {
+			t.Fatalf("%d connections: peers = %v, %v", i+1, peers, err)
 		}
 	}
 }

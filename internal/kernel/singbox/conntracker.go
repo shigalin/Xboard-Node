@@ -126,11 +126,12 @@ func (t *ConnTracker) source(metadata adapter.InboundContext, packet bool) limit
 	if !overTCP {
 		return limiter.TCPSource{}
 	}
-	// A connection from before a port change still opens sessions. Inbounds that
-	// do not pass on the port it arrived on get the current one, under which the
-	// old connection is not found: nothing is known about such a session.
+	// A connection from before a port change still opens sessions. Those that do
+	// not carry the port it arrived on, because of their inbound or because
+	// FakeIP put the requested destination there, get the current one, under
+	// which the old connection is not found: nothing is known about them.
 	port := metadata.OriginDestination.Port
-	if port == 0 {
+	if port == 0 || metadata.FakeIP {
 		port = listener.port
 	}
 	return limiter.TCPSource{Port: port, Client: metadata.Source.AddrPort()}

@@ -420,6 +420,16 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 	closeDevices(closers)
 }
 
+// ExpectDeviceBans queues violations for the panel from now on. Without it,
+// they are queued once the panel has sent its bans for the first time.
+func (m *DeviceManager) ExpectDeviceBans() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingBans == nil {
+		m.pendingBans = make(map[int]int64)
+	}
+}
+
 func (m *DeviceManager) DeviceBanNotifications() <-chan struct{} { return m.banNotify }
 
 // maxPendingBan is the longest ban a panel can set. An older violation cannot

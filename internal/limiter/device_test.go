@@ -846,6 +846,17 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 		}
 	}
 
+	// Two connections to different addresses of the node: the session can belong
+	// to the one that is alive as well as to the dead one.
+	for _, state := range []TCPPeer{silent(0, 0), silent(time.Hour, 5)} {
+		state.Ambiguous = true
+		peers[at("192.0.2.4:1001")] = state
+		manager.CloseGone(peers)
+		if _, _, live := manager.ObserveUser(1, peers); slices.Contains(live, "192.0.2.4") || isClosed(oneMissed) {
+			t.Fatalf("%+v was judged: live %v", state, live)
+		}
+	}
+
 	// A client that stopped answering is gone, and its IP with it unless
 	// another of its connections still holds it open.
 	peers[at("192.0.2.4:1001")] = silent(PeerStale+time.Millisecond, 2)
@@ -866,6 +877,20 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	}
 	if ips, _, live := manager.ObserveUser(2, peers); len(ips) != 0 || len(live) != 0 {
 		t.Fatalf("unknown user: %v %v", ips, live)
+	}
+}
+
+func TestExpectDeviceBansKeepsQueuedViolations(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.ExpectDeviceBans()
+	mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	if _, err := manager.Acquire(1, "", "192.0.2.2", 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatal(err)
+	}
+	manager.ExpectDeviceBans()
+	manager.ApplyDeviceBans(map[int]int64{})
+	if pendingBans(manager) != 1 {
+		t.Fatalf("pending = %d", pendingBans(manager))
 	}
 }
 
