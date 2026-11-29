@@ -149,25 +149,16 @@ func (s *Service) probeDeviceHandoffs(ctx context.Context) time.Duration {
 	// Nodes answer about the same user at the same time: the panel sends the
 	// checks in the same order to all of them.
 	for batch := range slices.Chunk(checks, deviceAnswerBatch) {
-		answers := make([]panel.DeviceHandoffAnswer, 0, len(batch))
+		if s.answerDeviceChecks(ctx, batch, peers) {
+			// Once is enough: reports are sent every 30 seconds.
+			s.answerDeviceChecks(ctx, batch, peers)
+		}
 		for _, check := range batch {
-			sequence := s.nextDeviceSequence()
-			ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
-			active := make([]panel.DeviceUplink, 0, len(idle))
-			for ip, since := range idle {
-				active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
-			}
-			answers = append(answers, panel.DeviceHandoffAnswer{
-				ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
-			})
 			// The panel schedules the next check, so that nodes answer together
 			// without an RPC loop per connection or per user.
 			if delay := time.Duration(check.NextMS) * time.Millisecond; delay > 0 && (next == 0 || delay < next) {
 				next = delay
 			}
-		}
-		if _, err := s.checkDevices(ctx, answers); err != nil {
-			nlog.Core().Debug("device handoff: submit checks failed", "error", err)
 		}
 	}
 	if next > 0 {
@@ -175,6 +166,29 @@ func (s *Service) probeDeviceHandoffs(ctx context.Context) time.Duration {
 		next = max(time.Millisecond, next-time.Since(received))
 	}
 	return next
+}
+
+// answerDeviceChecks reports whether a device report took a sequence meanwhile.
+// The panel drops answers that a later report overtook, so that they cannot
+// restore IPs it removed. Nothing else tells the node that they were dropped.
+func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceHandoffCheck, peers limiter.TCPPeers) bool {
+	answers := make([]panel.DeviceHandoffAnswer, 0, len(checks))
+	for _, check := range checks {
+		sequence := s.nextDeviceSequence()
+		ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
+		active := make([]panel.DeviceUplink, 0, len(idle))
+		for ip, since := range idle {
+			active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
+		}
+		answers = append(answers, panel.DeviceHandoffAnswer{
+			ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
+		})
+	}
+	if _, err := s.checkDevices(ctx, answers); err != nil {
+		nlog.Core().Debug("device handoff: submit checks failed", "error", err)
+		return false
+	}
+	return s.deviceSequence.Load() != answers[0].Sequence+int64(len(answers))-1
 }
 
 func (s *Service) checkDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +96,7 @@ type checkSource struct {
 	fail   int // the POST that fails, from 1
 	posts  [][]panel.DeviceHandoffAnswer
 	cut    int // POSTs that ran out of time
+	onPost func()
 }
 
 func (c *checkSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
@@ -106,6 +108,9 @@ func (c *checkSource) CheckDevices(ctx context.Context, answers []panel.DeviceHa
 		return c.checks, nil
 	}
 	c.posts = append(c.posts, answers)
+	if c.onPost != nil {
+		c.onPost()
+	}
 	select {
 	case <-ctx.Done():
 		c.cut++
@@ -145,6 +150,77 @@ func TestDeviceChecksAnswerAllUsersInBatches(t *testing.T) {
 		if want != count+1 {
 			t.Fatalf("%d users: answered %d", count, want-1)
 		}
+	}
+}
+
+// A report that takes a later sequence can reach the panel first, which then
+// drops the answers.
+func TestDeviceAnswersOvertakenByAReportAreSentAgain(t *testing.T) {
+	users := func(posts [][]panel.DeviceHandoffAnswer) (first []int) {
+		for _, post := range posts {
+			first = append(first, post[0].UserID)
+		}
+		return
+	}
+	for name, test := range map[string]struct {
+		reports map[int]bool // during these POSTs, from 1
+		fail    int
+		want    []int // the first user of each POST
+	}{
+		"no report":       {nil, 0, []int{1, 129, 257}},
+		"first batch":     {map[int]bool{1: true}, 0, []int{1, 1, 129, 257}},
+		"last batch":      {map[int]bool{3: true}, 0, []int{1, 129, 257, 257}},
+		"again":           {map[int]bool{1: true, 2: true}, 0, []int{1, 1, 129, 257}},
+		"failed requests": {map[int]bool{1: true}, 1, []int{1, 129, 257}},
+	} {
+		source := &checkSource{fail: test.fail}
+		for id := 1; id <= 300; id++ {
+			source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id})
+		}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+		var report int64
+		source.onPost = func() {
+			if test.reports[len(source.posts)] {
+				report = s.nextDeviceSequence()
+			}
+		}
+		s.probeDeviceHandoffs(context.Background())
+		if got := users(source.posts); !slices.Equal(got, test.want) {
+			t.Errorf("%s: requests start with users %v, want %v", name, got, test.want)
+		}
+		if last := source.posts[len(source.posts)-1]; name == "last batch" && (last[0].Sequence <= report || len(last) != 44) {
+			t.Errorf("%s: %d answers were repeated from sequence %d, the report has %d", name, len(last), last[0].Sequence, report)
+		}
+	}
+
+	// The report can also take its sequence between those of the answers.
+	for attempt := 0; ; attempt++ {
+		source := &checkSource{}
+		for id := 1; id <= 128; id++ {
+			source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id})
+		}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+		s.deviceSequence.Store(1000)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for s.deviceSequence.Load() == 1000 {
+			}
+			s.nextDeviceSequence()
+		}()
+		source.onPost = func() { <-done }
+		s.probeDeviceHandoffs(context.Background())
+		answers := source.posts[0]
+		if answers[127].Sequence-answers[0].Sequence == 127 {
+			if attempt == 100 {
+				t.Skip("no report came between the answers")
+			}
+			continue
+		}
+		if len(source.posts) != 2 {
+			t.Fatalf("%d requests after a report between the answers", len(source.posts))
+		}
+		return
 	}
 }
 

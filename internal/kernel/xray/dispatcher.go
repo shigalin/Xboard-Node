@@ -163,7 +163,9 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	if flow, ok := link.Reader.(interface{ SetSessionLink(transport.Link) }); ok {
 		flow.SetSessionLink(*link)
 	}
-	if lease != nil && d.devices.HandoffEnabled() {
+	if lease != nil {
+		// Also before handoff is enabled: a late handshake enables it for the
+		// connections that are already open. Until then nothing is recorded.
 		if native, ok := link.Reader.(routing.UplinkPolicyReceiver); ok {
 			link.Reader = &activityNativeReader{UplinkPolicyReceiver: native, lease: lease}
 		} else if _, isPipe := link.Reader.(*pipe.Reader); !isPipe {

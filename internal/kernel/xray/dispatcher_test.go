@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/pipe"
 )
@@ -362,5 +363,72 @@ func TestDirectSessionHoldsLeaseUntilOutboundReturns(t *testing.T) {
 	observer.(routing.OutboundObserver).OutboundReturned()
 	if _, count := ld.GetConnectionState(); count != 0 {
 		t.Fatal("finished direct session kept its IP")
+	}
+}
+
+type nativeTestReader struct {
+	buf.TimeoutReader
+	counter stats.Counter
+}
+
+func (r *nativeTestReader) Interrupt() {}
+func (r *nativeTestReader) SetUplinkPolicy(counter stats.Counter, _ func(context.Context, int) error) {
+	r.counter = counter
+}
+
+type dataReader struct{}
+
+func (dataReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	return buf.MultiBuffer{buf.FromBytes([]byte("x"))}, nil
+}
+
+type errorReader struct{ dataReader }
+
+func (errorReader) ReturnAnError(error) {}
+func (errorReader) Recover() error      { return nil }
+
+// A late handshake enables handoff while connections are open.
+func TestLinksOpenBeforeHandoffRecordUplinkAfterwards(t *testing.T) {
+	read := func(t *testing.T, link *transport.Link) {
+		if _, err := link.Reader.ReadMultiBuffer(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, test := range map[string]struct {
+		reader buf.Reader
+		send   func(*testing.T, *transport.Link)
+	}{
+		"reader":        {dataReader{}, read},
+		"forced errors": {errorReader{}, read},
+		"native": {&nativeTestReader{}, func(_ *testing.T, link *transport.Link) {
+			native := link.Reader.(routing.UplinkPolicyReceiver)
+			native.SetUplinkPolicy(nil, nil)
+			native.(*activityNativeReader).UplinkPolicyReceiver.(*nativeTestReader).counter.Add(1)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newTestDispatcher()
+			d.innerDisp = &testInnerDispatcher{}
+			d.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
+			link := &transport.Link{Reader: test.reader, Writer: buf.Discard}
+			if err := d.DispatchLink(userContext(1, "192.0.2.1"), net.TCPDestination(net.LocalHostIP, 80), link); err != nil {
+				t.Fatal(err)
+			}
+			recorded := func() bool {
+				test.send(t, link)
+				_, idle, _ := d.devices.ObserveUser(1, nil)
+				return len(idle) == 1
+			}
+			if recorded() {
+				t.Fatal("uplink was recorded without handoff")
+			}
+			d.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+			if !recorded() {
+				t.Fatal("uplink was not recorded after handoff was enabled")
+			}
+			if _, ok := link.Reader.(forcedErrorReader); ok != (name == "forced errors") {
+				t.Fatalf("forced-error hooks kept = %v", ok)
+			}
+		})
 	}
 }
