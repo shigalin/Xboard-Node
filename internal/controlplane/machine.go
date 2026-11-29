@@ -57,17 +57,10 @@ func (p *MachinePanelControlPlane) Initial(
 	// In machine mode the orchestrator handles the shared WS handshake, but each
 	// node service still needs one initial REST snapshot so newly discovered nodes
 	// can start immediately instead of waiting for a subsequent WS full-sync.
-	hs, err := p.client.HandshakeWithDeviceSequence()
+	bootstrap, err := p.handshake()
 	if err != nil {
-		nlog.Core().Debug("machine node handshake skipped, using REST", "error", err)
-	}
-
-	bootstrap := Bootstrap{}
-	if hs != nil {
-		bootstrap.PushInterval = hs.Settings.PushInterval
-		bootstrap.PullInterval = hs.Settings.PullInterval
-		bootstrap.DeviceSequenceBase = hs.DeviceSequenceBase
-		bootstrap.DeviceHandoff = hs.DeviceHandoff
+		nlog.Core().Warn("machine node handshake failed, using REST until a retry succeeds", "error", err)
+		bootstrap.RetryHandshake = p.handshake
 	}
 
 	configSnapshot, err := p.client.GetConfig()
@@ -102,6 +95,19 @@ func (p *MachinePanelControlPlane) Initial(
 	}
 
 	return bootstrap, nil
+}
+
+func (p *MachinePanelControlPlane) handshake() (Bootstrap, error) {
+	hs, err := p.client.HandshakeWithDeviceSequence()
+	if err != nil {
+		return Bootstrap{}, err
+	}
+	return Bootstrap{
+		PushInterval:       hs.Settings.PushInterval,
+		PullInterval:       hs.Settings.PullInterval,
+		DeviceSequenceBase: hs.DeviceSequenceBase,
+		DeviceHandoff:      hs.DeviceHandoff,
+	}, nil
 }
 
 func (p *MachinePanelControlPlane) Poll(ctx context.Context) (Snapshot, error) {

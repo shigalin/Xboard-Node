@@ -3,8 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,7 +16,6 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/controlplane"
 	"github.com/cedar2025/xboard-node/internal/limiter"
-	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
@@ -77,7 +80,7 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 		t.Fatalf("unexpected admission delay: %v", delay)
 	}
 	lease.MarkActivity()
-	if next := s.probeDeviceHandoffs(context.Background()); next != 4500*time.Millisecond || probes.Load() != 1 {
+	if next := s.probeDeviceHandoffs(context.Background()); next > 4500*time.Millisecond || next < 4400*time.Millisecond || probes.Load() != 1 {
 		t.Fatalf("probes=%d, next=%v", probes.Load(), next)
 	}
 	if pending, _ := s.devices.PendingDeviceBans(); len(pending) != 0 {
@@ -85,19 +88,172 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 	}
 }
 
-func TestDevicePeersAreOnlyReadForDirectTCP(t *testing.T) {
-	s := &Service{}
-	if s.devicePeers() != nil {
-		t.Fatal("peers were read without a config")
+type checkSource struct {
+	controlplane.ControlPlane
+	checks []panel.DeviceHandoffCheck
+	delay  time.Duration
+	fail   int // the POST that fails, from 1
+	posts  [][]panel.DeviceHandoffAnswer
+	cut    int // POSTs that ran out of time
+}
+
+func (c *checkSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
+	return panel.DeviceHandoffDecision{}, errors.New("not used")
+}
+
+func (c *checkSource) CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
+	if answers == nil {
+		return c.checks, nil
 	}
-	for network, direct := range map[string]bool{"": true, "tcp": true, "raw": true, "ws": false, "grpc": false, "xhttp": false, "httpupgrade": false, "h2": false} {
-		s.lastConfig = &model.NodeSpec{Network: network, ServerPort: -1}
-		if s.lastConfig.DirectTCP() != direct {
-			t.Fatalf("DirectTCP of %q = %v", network, !direct)
+	c.posts = append(c.posts, answers)
+	select {
+	case <-ctx.Done():
+		c.cut++
+		return nil, ctx.Err()
+	case <-time.After(c.delay):
+	}
+	if len(c.posts) == c.fail {
+		return nil, errors.New("busy")
+	}
+	return nil, nil
+}
+
+func TestDeviceChecksAnswerAllUsersInBatches(t *testing.T) {
+	for count, batches := range map[int]int{0: 0, 1: 1, 128: 1, 129: 2, 300: 3} {
+		source := &checkSource{fail: 1}
+		for id := 1; id <= count; id++ {
+			source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id, NextMS: 30000})
 		}
-		// An unusable port is a failed read, which leaves nothing known.
-		if s.devicePeers() != nil {
-			t.Fatalf("%q: peers without a port", network)
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+		s.probeDeviceHandoffs(context.Background())
+		if len(source.posts) != batches {
+			t.Fatalf("%d users: %d requests, want %d", count, len(source.posts), batches)
+		}
+		want := 1
+		sequence := int64(0)
+		for _, post := range source.posts {
+			if len(post) > 128 {
+				t.Fatalf("%d users: %d answers in one request", count, len(post))
+			}
+			for _, answer := range post {
+				if answer.UserID != want || answer.Sequence <= sequence {
+					t.Fatalf("%d users: answer %+v, want user %d in order", count, answer, want)
+				}
+				want, sequence = want+1, answer.Sequence
+			}
+		}
+		if want != count+1 {
+			t.Fatalf("%d users: answered %d", count, want-1)
+		}
+	}
+}
+
+func TestDeviceCheckInstantDoesNotDriftWithSlowAnswers(t *testing.T) {
+	source := &checkSource{delay: 1600 * time.Millisecond}
+	for id := 1; id <= 256; id++ {
+		source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id, NextMS: 30000})
+	}
+	s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+	start := time.Now()
+	next := s.probeDeviceHandoffs(context.Background())
+	// Both requests fit in their own three seconds, and the next check stays
+	// 30 seconds after the panel named it.
+	if len(source.posts) != 2 || source.cut != 0 || (next+time.Since(start)-30*time.Second).Abs() > 300*time.Millisecond {
+		t.Fatalf("requests=%d, %d cut, next check after %v", len(source.posts), source.cut, next+time.Since(start))
+	}
+	source.checks = []panel.DeviceHandoffCheck{{ID: "check", UserID: 1, NextMS: 10}}
+	source.delay = 50 * time.Millisecond
+	if next := s.probeDeviceHandoffs(context.Background()); next != time.Millisecond {
+		t.Fatalf("an instant that passed meanwhile is due after %v", next)
+	}
+}
+
+func TestDevicePeersNeedAKnownConnection(t *testing.T) {
+	s := &Service{devices: limiter.NewDeviceManager(0)}
+	if s.devicePeers() != nil {
+		t.Fatal("peers were read without any connection to look up")
+	}
+	lease, err := s.devices.AcquireContext(context.Background(), 1, "", "192.0.2.1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	lease.SetSource(limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")})
+	if known := s.devicePeers() != nil; known != (runtime.GOOS == "linux") {
+		t.Fatalf("peers read = %v on %s", known, runtime.GOOS)
+	}
+}
+
+// A machine node starts over REST if its handshake fails. Handoff must not
+// stay off until the next restart.
+func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
+	defer func(delay time.Duration) { handshakeRetryDelay = delay }(handshakeRetryDelay)
+	handshakeRetryDelay = 20 * time.Millisecond
+	for _, test := range []struct {
+		fail int32
+		base int64
+	}{{0, 5000}, {2, 1 << 61}, {2, 5000}} {
+		var handshakes, checks atomic.Int32
+		var live, lowest, highest atomic.Int64
+		lowest.Store(math.MaxInt64)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var response interface{} = map[string]interface{}{}
+			switch r.URL.Path {
+			case "/api/v2/server/handshake":
+				if handshakes.Add(1) <= test.fail {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				response = map[string]interface{}{"device_sequence_base": test.base, "device_handoff_v1": true}
+			case "/api/v1/server/UniProxy/config":
+				response = map[string]interface{}{"protocol": "vless", "server_port": 443, "network": "tcp"}
+			case "/api/v1/server/UniProxy/user":
+				response = map[string]interface{}{"users": []interface{}{}}
+			case "/api/v1/server/UniProxy/alivelist":
+				response = map[string]interface{}{"alive": map[string]interface{}{}}
+			case "/api/v2/server/device-bans":
+				response = map[string]interface{}{"device_bans": map[string]int64{}}
+			case "/api/v2/server/device-handoff":
+				checks.Add(1)
+				response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: 1}}}
+				if r.Method == http.MethodPost {
+					var request struct{ Answers []panel.DeviceHandoffAnswer }
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Error(err)
+					}
+					for _, answer := range request.Answers {
+						lowest.Store(min(lowest.Load(), answer.Sequence))
+						highest.Store(max(highest.Load(), answer.Sequence))
+					}
+				}
+			case "/api/v2/server/report":
+				live.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(response)
+		}))
+		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}, Cert: config.CertConfig{CertMode: "none"},
+			Node: config.NodeConfig{TrackInterval: 60, DeviceReportInterval: 60, PushInterval: 60, PullInterval: 60}, WS: config.WSConfig{DiscoveryInterval: 60}}
+		cp := controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, NodeID: 1, Token: "t"}), cfg.Kernel, nil, nil)
+		s := NewWithControlPlane(cfg, cp)
+		s.kernel = &fakeKernel{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		before := time.Now().UnixNano()
+		go func() { done <- s.Run(ctx) }()
+		for deadline := time.Now().Add(5 * time.Second); checks.Load() < 2 && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		server.Close()
+		if !s.devices.HandoffEnabled() || checks.Load() < 2 || handshakes.Load() != test.fail+1 {
+			t.Fatalf("%+v: handoff=%v, handshakes=%d, checks=%d", test, s.devices.HandoffEnabled(), handshakes.Load(), checks.Load())
+		}
+		// Reports sent before a late handshake stay older than later answers.
+		if floor := max(test.base, map[bool]int64{true: before}[test.fail > 0]); lowest.Load() <= floor {
+			t.Fatalf("%+v: sequence %d is not above %d", test, lowest.Load(), floor)
 		}
 	}
 }

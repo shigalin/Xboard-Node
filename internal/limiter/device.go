@@ -680,7 +680,7 @@ type DeviceLease struct {
 	id       string
 	closed   bool
 	closer   func()
-	source   netip.AddrPort
+	source   TCPSource
 	activity atomic.Int64
 }
 
@@ -699,11 +699,15 @@ func (l *DeviceLease) Bind(close func()) bool {
 	return true
 }
 
-// SetSource records the client end of the transport connection that carries
-// the lease. A rebind to another one replaces it.
-func (l *DeviceLease) SetSource(source netip.AddrPort) {
+// SetSource records the TCP connection that carries the lease. A rebind to
+// another one replaces it.
+func (l *DeviceLease) SetSource(source TCPSource) {
+	source.Client = netip.AddrPortFrom(source.Client.Addr().Unmap(), source.Client.Port())
+	if !source.Client.IsValid() || source.Port == 0 {
+		source = TCPSource{}
+	}
 	l.manager.mu.Lock()
-	l.source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
+	l.source = source
 	l.manager.mu.Unlock()
 }
 
@@ -719,6 +723,20 @@ func (l *DeviceLease) MarkActivity() {
 	if l != nil && l.manager.HandoffEnabled() {
 		l.activity.Store(time.Since(deviceActivityStart).Nanoseconds())
 	}
+}
+
+// SourcePorts returns the node's ports that current leases arrived on: the
+// configured one and, after a change, earlier ones that still drain.
+func (m *DeviceManager) SourcePorts() []uint16 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ports := make(map[uint16]bool)
+	for _, l := range m.conns {
+		if l.source.Port != 0 {
+			ports[l.source.Port] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(ports))
 }
 
 // CloseGone closes the connections whose client is gone, so that its IP does

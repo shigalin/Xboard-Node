@@ -200,6 +200,9 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	// Configure admission and speed limits before listeners can accept their
 	// first connection; a connection dispatched earlier would stay unthrottled.
 	x.attachDispatcher(ld)
+	if ld != nil {
+		ld.directTCP = nodeConfig.DirectTCP()
+	}
 	x.configureDispatcher(ld, users)
 	x.configureBandwidth(inst, users)
 

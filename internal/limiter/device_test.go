@@ -796,7 +796,7 @@ func TestObserveUserKeepsUplinkWhileTheIPIsOpen(t *testing.T) {
 
 func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	manager := NewDeviceManager(0)
-	at := netip.MustParseAddrPort
+	at := func(client string) TCPSource { return TCPSource{Port: 443, Client: netip.MustParseAddrPort(client)} }
 	open := func(ip, source string) (*DeviceLease, chan struct{}) {
 		lease := mustAcquire(t, manager, 1, ip, 5)
 		if source != "" {
@@ -824,6 +824,8 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	_, oneMissed := open("192.0.2.4", "192.0.2.4:1001")
 	peers := TCPPeers{
 		at("192.0.2.2:2000"): silent(0, 0),
+		// The same client end on another port of the node is another connection.
+		{Port: 8443, Client: netip.MustParseAddrPort("192.0.2.2:1000")}: silent(time.Hour, 5),
 		at("192.0.2.3:1000"): silent(PeerStale, 5),
 		at("192.0.2.5:1000"): silent(0, 0),
 		at("192.0.2.5:1001"): silent(0, 0),
@@ -864,6 +866,28 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	}
 	if ips, _, live := manager.ObserveUser(2, peers); len(ips) != 0 || len(live) != 0 {
 		t.Fatalf("unknown user: %v %v", ips, live)
+	}
+}
+
+func TestSourcePortsAreThoseOfOpenLeases(t *testing.T) {
+	manager := NewDeviceManager(0)
+	source := func(port uint16, client string) TCPSource {
+		return TCPSource{Port: port, Client: netip.MustParseAddrPort(client)}
+	}
+	old := mustAcquire(t, manager, 1, "192.0.2.1", 5)
+	old.SetSource(source(8443, "192.0.2.1:1000"))
+	for user, ip := range map[int]string{1: "192.0.2.1", 2: "192.0.2.2"} {
+		mustAcquire(t, manager, user, ip, 5).SetSource(source(443, ip+":1000"))
+	}
+	mustAcquire(t, manager, 1, "192.0.2.1", 5)
+	mustAcquire(t, manager, 1, "192.0.2.1", 5).SetSource(source(0, "192.0.2.1:1000"))
+	mustAcquire(t, manager, 1, "192.0.2.1", 5).SetSource(TCPSource{Port: 9443})
+	if got := manager.SourcePorts(); !slices.Equal(got, []uint16{443, 8443}) {
+		t.Fatalf("source ports = %v", got)
+	}
+	old.Release()
+	if got := manager.SourcePorts(); !slices.Equal(got, []uint16{443}) {
+		t.Fatalf("source ports after the old port drained = %v", got)
 	}
 }
 

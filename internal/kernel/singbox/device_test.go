@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -122,10 +123,11 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 	tcp.Close()
 
 	if _, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{
-		netip.MustParseAddrPort("192.0.2.1:4000"): {}, netip.MustParseAddrPort("192.0.2.1:4001"): {},
+		tcpSource("192.0.2.1:4000"): {}, tcpSource("192.0.2.1:4001"): {},
 	}); len(live) != 0 {
 		t.Fatalf("session was tied to another connection: %v", live)
 	}
+	tracker.SetListener(&model.NodeSpec{ServerPort: 443})
 	for _, packet := range []bool{false, true} {
 		metadata := testInboundContext("user-1", "192.0.2.1")
 		metadata.InboundType = "vmess"
@@ -138,7 +140,7 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 			defer peer.Close()
 			defer tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil).Close()
 		}
-		peers := limiter.TCPPeers{netip.AddrPortFrom(metadata.Source.Addr, metadata.Source.Port): {}}
+		peers := limiter.TCPPeers{{Port: 443, Client: metadata.Source.AddrPort()}: {}}
 		if _, _, live := tracker.devices.ObserveUser(1, peers); !slices.Equal(live, []string{"192.0.2.1"}) {
 			t.Fatalf("packet=%v: session was not tied to its client's connection: %v", packet, live)
 		}
@@ -164,13 +166,16 @@ func TestListenersNoticeClientsThatAreGone(t *testing.T) {
 }
 
 func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
-	for inboundType, want := range map[string][2]bool{ // connections, packets
+	for inbound, want := range map[string][2]bool{ // connections, packets
 		"vmess": {true, true}, "vless": {true, true}, "trojan": {true, true}, "anytls": {true, true},
-		"shadowsocks": {true, false}, "snell": {true, false}, "socks": {true, false}, "mixed": {true, false}, "http": {true, false}, "mieru": {true, false},
+		"snell": {true, true}, "mieru TCP": {true, true}, "mieru tcp": {true, true}, "mieru UDP": {false, false}, "mieru": {false, false},
+		"shadowsocks": {true, false}, "socks": {true, false}, "mixed": {true, false}, "http": {true, false},
 		"hysteria": {false, false}, "hysteria2": {false, false}, "tuic": {false, false}, "naive": {false, false},
 	} {
+		inboundType, transport, _ := strings.Cut(inbound, " ")
 		for i, packet := range []bool{false, true} {
 			tracker := NewConnTracker(nil)
+			tracker.SetListener(&model.NodeSpec{ServerPort: 443, Transport: transport})
 			tracker.SetUserMap(map[string]int{"user-1": 1})
 			tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
 			metadata := testInboundContext("user-1", "192.0.2.1")
@@ -184,23 +189,84 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 				go func() { io.Copy(io.Discard, peer); close(closed) }()
 				tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
 			}
-			source := netip.AddrPortFrom(metadata.Source.Addr, metadata.Source.Port)
+			source := limiter.TCPSource{Port: 443, Client: metadata.Source.AddrPort()}
 			_, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{source: {}})
 			if tied := len(live) == 1; tied != want[i] {
-				t.Errorf("%s, packet=%v: tied to the client's TCP connection = %v", inboundType, packet, tied)
+				t.Errorf("%s, packet=%v: tied to the client's TCP connection = %v", inbound, packet, tied)
 			}
 			// The client's TCP connection from the same port is dead.
 			tracker.devices.CloseGone(limiter.TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
 			select {
 			case <-closed:
 				if !want[i] {
-					t.Errorf("%s, packet=%v: closed a session that does not use that connection", inboundType, packet)
+					t.Errorf("%s, packet=%v: closed a session that does not use that connection", inbound, packet)
 				}
 			case <-time.After(50 * time.Millisecond):
 				if want[i] {
-					t.Errorf("%s, packet=%v: kept a session whose client is gone", inboundType, packet)
+					t.Errorf("%s, packet=%v: kept a session whose client is gone", inbound, packet)
 				}
 			}
 		}
+	}
+}
+
+func tcpSource(client string) limiter.TCPSource {
+	return limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort(client)}
+}
+
+func TestSourceIsTheConnectionsOwnPort(t *testing.T) {
+	tracker := NewConnTracker(nil)
+	metadata := testInboundContext("user-1", "192.0.2.1")
+	metadata.InboundType = "vless"
+	metadata.Source.Port = 5000
+	if got := tracker.source(metadata, false); got != (limiter.TCPSource{}) {
+		t.Fatalf("source without a known listener = %v", got)
+	}
+	for network, want := range map[string]limiter.TCPSource{
+		"": tcpSource("192.0.2.1:5000"), "tcp": tcpSource("192.0.2.1:5000"), "ws": {}, "grpc": {}, "httpupgrade": {}, "h2": {},
+	} {
+		tracker.SetListener(&model.NodeSpec{ServerPort: 443, Network: network})
+		if got := tracker.source(metadata, false); got != want {
+			t.Errorf("%q: source = %v, want %v", network, got, want)
+		}
+	}
+	// A connection from before a port change can open sessions after it.
+	tracker.SetListener(&model.NodeSpec{ServerPort: 8443})
+	metadata.OriginDestination.Port = 443
+	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
+		t.Errorf("source after a port change = %v", got)
+	}
+}
+
+// Sessions from before and after a reload that moves the listener are looked
+// up under the port they arrived on while the earlier ones drain.
+func TestReloadedPortKeepsBothSources(t *testing.T) {
+	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
+	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
+	s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+	defer s.Stop()
+	s.SetDeviceLimitFunc(func(string) (int, bool) { return 5, true })
+	if err := s.Start(spec, users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	open := func() {
+		metadata := testInboundContext(users[0].UUID, "192.0.2.1")
+		metadata.InboundType = "anytls" // does not pass on the port
+		metadata.Source.Port = 5000
+		raw, peer := net.Pipe()
+		t.Cleanup(func() { peer.Close() })
+		s.connTracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
+	}
+	open()
+	moved := *spec
+	moved.ServerPort = freePort(t)
+	if err := s.Reload(&moved, users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	ports := []uint16{uint16(spec.ServerPort), uint16(moved.ServerPort)}
+	slices.Sort(ports)
+	if got := s.devices.SourcePorts(); !slices.Equal(got, ports) {
+		t.Errorf("source ports = %v, want %v", got, ports)
 	}
 }

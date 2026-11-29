@@ -203,6 +203,7 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	u1 := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
 	u2 := model.UserSpec{ID: 2, UUID: "22222222-2222-4222-8222-222222222222"}
 	ld, baseCtx := liveTestDispatcher(t)
+	ld.directTCP = true
 	ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error {
 		t.Error("same-node Mux session unexpectedly requested a panel handoff")
 		return nil
@@ -233,6 +234,7 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 		si := *session.InboundFromContext(baseCtx)
 		si.User = memUser
 		si.Source = net.TCPDestination(net.ParseAddress(ip), 12345)
+		si.Local = net.TCPDestination(net.LocalHostIP, 443)
 		wctx := session.ContextWithInbound(baseCtx, &si)
 		inR, inW := pipe.New()
 		outR, outW := pipe.New()
@@ -276,7 +278,7 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	}
 
 	source := func(ip string) limiter.TCPPeers {
-		return limiter.TCPPeers{netip.AddrPortFrom(netip.MustParseAddr(ip), 12345): {}}
+		return limiter.TCPPeers{{Port: 443, Client: netip.AddrPortFrom(netip.MustParseAddr(ip), 12345)}: {}}
 	}
 	_, active, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.1"))
 	if !slices.Equal(live, []string{"1.1.1.1"}) {

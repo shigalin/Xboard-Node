@@ -35,16 +35,16 @@ func TestReadTCPPeersListsOnlyTheClientsOfThePort(t *testing.T) {
 			return listener, client
 		}
 		listener, client := listen()
-		_, other := listen()
+		second, other := listen()
 		time.Sleep(500 * time.Millisecond)
 
-		port := int(netip.MustParseAddrPort(listener.Addr().String()).Port())
+		port := uint16(netip.MustParseAddrPort(listener.Addr().String()).Port())
 		peers, err := ReadTCPPeers(port)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Accepted sockets on [::] hold the IPv4 client as a mapped address.
-		source := netip.MustParseAddrPort(client.LocalAddr().String())
+		source := TCPSource{Port: port, Client: netip.MustParseAddrPort(client.LocalAddr().String())}
 		peer, ok := peers[source]
 		if len(peers) != 1 || !ok {
 			t.Fatalf("%s: peers = %v, want only %v (not %v)", address, peers, source, other.LocalAddr())
@@ -53,15 +53,15 @@ func TestReadTCPPeersListsOnlyTheClientsOfThePort(t *testing.T) {
 		if peer.Silent < 50*time.Millisecond || peer.Silent > 350*time.Millisecond || peer.Unanswered != 0 {
 			t.Fatalf("%s: peer = %+v, want about 100ms since its last acknowledgement", address, peer)
 		}
+		otherSource := TCPSource{Port: netip.MustParseAddrPort(second.Addr().String()).Port(), Client: netip.MustParseAddrPort(other.LocalAddr().String())}
+		both, err := ReadTCPPeers(port, otherSource.Port)
+		if _, ok := both[otherSource]; err != nil || len(both) != 2 || !ok {
+			t.Fatalf("%s: peers of both ports = %v, %v", address, both, err)
+		}
 		client.Close()
 		time.Sleep(100 * time.Millisecond)
 		if peers, err = ReadTCPPeers(port); err != nil || len(peers) != 0 {
 			t.Fatalf("%s: peers = %v, %v after the client closed", address, peers, err)
-		}
-	}
-	for _, port := range []int{0, -1, 65536} {
-		if _, err := ReadTCPPeers(port); err == nil {
-			t.Fatalf("port %d was accepted", port)
 		}
 	}
 }

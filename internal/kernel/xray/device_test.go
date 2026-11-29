@@ -3,11 +3,15 @@ package xray
 import (
 	"context"
 	"errors"
-	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/session"
+	stdnet "net"
+	"net/netip"
 	"testing"
 
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
+
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
 )
@@ -121,13 +125,33 @@ func TestClientSourceIsOnlyKnownForSessionsOverTCP(t *testing.T) {
 	address := net.ParseAddress("192.0.2.1")
 	for _, test := range []struct {
 		source net.Destination
-		want   string
+		direct bool
+		want   limiter.TCPSource
 	}{
-		{net.TCPDestination(address, 5000), "192.0.2.1:5000"}, {net.UDPDestination(address, 5000), "invalid AddrPort"},
+		{net.TCPDestination(address, 5000), true, limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:5000")}},
+		{net.UDPDestination(address, 5000), true, limiter.TCPSource{}},
+		{net.TCPDestination(address, 5000), false, limiter.TCPSource{}}, // possibly a CDN
 	} {
-		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Source: test.source})
-		if got := clientSource(ctx); got.String() != test.want {
-			t.Errorf("%v: source = %v, want %v", test.source, got, test.want)
+		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Source: test.source, Local: net.TCPDestination(net.AnyIP, 443)})
+		if got := (&LimitDispatcher{directTCP: test.direct}).clientSource(ctx); got != test.want {
+			t.Errorf("%v, direct=%v: source = %v, want %v", test.source, test.direct, got, test.want)
 		}
+	}
+}
+
+func TestSourcesAreOnlyKnownOnPlainTCPTransports(t *testing.T) {
+	for network, want := range map[string]bool{"tcp": true, "raw": true, "ws": false, "grpc": false, "httpupgrade": false, "xhttp": false} {
+		x := New(config.KernelConfig{Type: "xray", LogLevel: "error"})
+		port := testTCPListener(t)
+		number := port.Addr().(*stdnet.TCPAddr).Port
+		port.Close()
+		node := &model.NodeSpec{Protocol: "vless", Network: network, ListenIP: "127.0.0.1", ServerPort: number}
+		if err := x.Start(node, []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}, kernel.TLSCert{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := x.limitDispatcher.directTCP; got != want {
+			t.Errorf("%s: sources known = %v", network, got)
+		}
+		x.Stop()
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/controlplane"
@@ -11,6 +12,51 @@ import (
 	"github.com/cedar2025/xboard-node/internal/nlog"
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
+
+var handshakeRetryDelay = 5 * time.Second // doubles up to a minute
+
+// retryHandshake repeats a handshake that failed at startup. Without it, the
+// panel and the node treat each other as not supporting device handoff.
+func retryHandshake(ctx context.Context, handshake func() (controlplane.Bootstrap, error), done chan<- controlplane.Bootstrap) {
+	for delay := handshakeRetryDelay; ; delay = min(2*delay, time.Minute) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		bootstrap, err := handshake()
+		if err != nil {
+			nlog.Core().Debug("handshake retry failed", "error", err)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case done <- bootstrap:
+		}
+		return
+	}
+}
+
+// applyHandshake runs on the main loop, or before it.
+func (s *Service) applyHandshake(bootstrap controlplane.Bootstrap) {
+	// Reports sent before a late handshake must stay older than later ones.
+	for base := bootstrap.DeviceSequenceBase; ; {
+		current := s.deviceSequence.Load()
+		if base <= current || s.deviceSequence.CompareAndSwap(current, base) {
+			break
+		}
+	}
+	if cp, ok := s.source.(controlplane.DeviceHandoff); ok && bootstrap.DeviceHandoff {
+		s.setDeviceHandoff(cp)
+	}
+}
+
+func (s *Service) startDeviceHandoff(ctx context.Context) {
+	if s.deviceHandoff != nil {
+		go s.reviewDeviceHandoffs(ctx)
+		s.wakeDeviceHandoff()
+	}
+}
 
 func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	s.deviceHandoff = cp
@@ -86,53 +132,65 @@ func (s *Service) reviewDeviceHandoffs(ctx context.Context) {
 	}
 }
 
+// The panel accepts this many answers in a request.
+const deviceAnswerBatch = 128
+
+// probeDeviceHandoffs returns the time left until the next check.
 func (s *Service) probeDeviceHandoffs(ctx context.Context) time.Duration {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	peers := s.devicePeers()
 	s.devices.CloseGone(peers)
-	checks, err := s.deviceHandoff.CheckDevices(ctx, nil)
+	checks, err := s.checkDevices(ctx, nil)
 	if err != nil {
 		nlog.Core().Debug("device handoff: fetch checks failed", "error", err)
 		return 0
 	}
-	if len(checks) == 0 {
-		return 0
-	}
-	answers := make([]panel.DeviceHandoffAnswer, 0, len(checks))
+	received := time.Now()
 	var next time.Duration
-	for _, check := range checks {
-		sequence := s.nextDeviceSequence()
-		ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
-		active := make([]panel.DeviceUplink, 0, len(idle))
-		for ip, since := range idle {
-			active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
+	// Nodes answer about the same user at the same time: the panel sends the
+	// checks in the same order to all of them.
+	for batch := range slices.Chunk(checks, deviceAnswerBatch) {
+		answers := make([]panel.DeviceHandoffAnswer, 0, len(batch))
+		for _, check := range batch {
+			sequence := s.nextDeviceSequence()
+			ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
+			active := make([]panel.DeviceUplink, 0, len(idle))
+			for ip, since := range idle {
+				active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
+			}
+			answers = append(answers, panel.DeviceHandoffAnswer{
+				ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
+			})
+			// The panel schedules the next check, so that nodes answer together
+			// without an RPC loop per connection or per user.
+			if delay := time.Duration(check.NextMS) * time.Millisecond; delay > 0 && (next == 0 || delay < next) {
+				next = delay
+			}
 		}
-		answers = append(answers, panel.DeviceHandoffAnswer{
-			ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
-		})
-		// The panel schedules the next check, so that nodes answer together
-		// without an RPC loop per connection or per user.
-		if delay := time.Duration(check.NextMS) * time.Millisecond; delay > 0 && (next == 0 || delay < next) {
-			next = delay
+		if _, err := s.checkDevices(ctx, answers); err != nil {
+			nlog.Core().Debug("device handoff: submit checks failed", "error", err)
 		}
 	}
-	if _, err := s.deviceHandoff.CheckDevices(ctx, answers); err != nil {
-		nlog.Core().Debug("device handoff: submit checks failed", "error", err)
+	if next > 0 {
+		// The delay counts from the response, not from the last answer.
+		next = max(time.Millisecond, next-time.Since(received))
 	}
 	return next
+}
+
+func (s *Service) checkDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return s.deviceHandoff.CheckDevices(ctx, answers)
 }
 
 // devicePeers returns nil when nothing can be known about the clients, which
 // leaves their uplink as the only evidence.
 func (s *Service) devicePeers() limiter.TCPPeers {
-	s.metricsMu.RLock()
-	spec := s.lastConfig
-	s.metricsMu.RUnlock()
-	if spec == nil || !spec.DirectTCP() {
+	ports := s.devices.SourcePorts()
+	if len(ports) == 0 {
 		return nil
 	}
-	peers, err := limiter.ReadTCPPeers(spec.ServerPort)
+	peers, err := limiter.ReadTCPPeers(ports...)
 	if err != nil {
 		nlog.Core().Debug("device handoff: read TCP peers failed", "error", err)
 		return nil

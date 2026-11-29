@@ -14,11 +14,18 @@ const (
 	PeerStale            = 45 * time.Second
 )
 
-// TCPPeers maps the client end of each TCP connection established on a local
-// port to what the kernel knows about the client. A client behind a relay that
-// sends PROXY headers, a CDN, or a UDP protocol has no connection here under
-// its own address, so nothing is known about it.
-type TCPPeers map[netip.AddrPort]TCPPeer
+// TCPSource identifies a TCP connection by the node's port and the client end.
+// The zero value is a session that does not run over a known one.
+type TCPSource struct {
+	Port   uint16
+	Client netip.AddrPort
+}
+
+// TCPPeers holds what the kernel knows about the clients of established TCP
+// connections. A client behind a relay that sends PROXY headers, a CDN, or a
+// UDP protocol has no connection here under its own address, so nothing is
+// known about it.
+type TCPPeers map[TCPSource]TCPPeer
 
 type TCPPeer struct {
 	Silent     time.Duration // since the client last acknowledged anything

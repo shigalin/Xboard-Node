@@ -68,6 +68,7 @@ type LimitDispatcher struct {
 	innerDisp       routing.Dispatcher
 	mu              sync.RWMutex
 	devices         *limiter.DeviceManager
+	directTCP       bool // set before the instance starts
 	emailToUID      map[string]int
 	deviceLimits    map[string]int
 	uuidByUID       map[int]string
@@ -108,21 +109,20 @@ func (d *LimitDispatcher) acquire(ctx context.Context) (*limiter.DeviceLease, in
 	}
 	lease, err := d.devices.AcquireContext(ctx, uid, credential, ip, limit)
 	if err == nil {
-		lease.SetSource(clientSource(ctx))
+		lease.SetSource(d.clientSource(ctx))
 	}
 	return lease, uid, credential, err
 }
 
-// clientSource is the client end of the TCP connection that carries the
-// session. A native UDP session has none: a TCP connection from the same port
-// says nothing about it.
-func clientSource(ctx context.Context) netip.AddrPort {
-	source := session.InboundFromContext(ctx).Source
-	if source.Network != net.Network_TCP {
-		return netip.AddrPort{}
+// clientSource is the TCP connection that carries the session. A native UDP
+// session has none: a TCP connection from the same port says nothing about it.
+func (d *LimitDispatcher) clientSource(ctx context.Context) limiter.TCPSource {
+	inbound := session.InboundFromContext(ctx)
+	if !d.directTCP || inbound.Source.Network != net.Network_TCP {
+		return limiter.TCPSource{}
 	}
-	addr, _ := netip.AddrFromSlice(source.Address.IP())
-	return netip.AddrPortFrom(addr, source.Port.Value())
+	addr, _ := netip.AddrFromSlice(inbound.Source.Address.IP())
+	return limiter.TCPSource{Port: inbound.Local.Port.Value(), Client: netip.AddrPortFrom(addr, inbound.Source.Port.Value())}
 }
 
 func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
@@ -337,7 +337,7 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 		}
 		return fmt.Errorf("XUDP admission: %w", err)
 	}
-	writer.lease.SetSource(clientSource(ctx))
+	writer.lease.SetSource(d.clientSource(ctx))
 	return nil
 }
 

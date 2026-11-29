@@ -51,6 +51,9 @@ type Bootstrap struct {
 	Users              []model.UserSpec
 	DeviceUsers        map[int][]string
 	Mailbox            *NodeMailbox
+	// RetryHandshake is set if the node starts without the panel's handshake.
+	// It returns the fields that the handshake provides.
+	RetryHandshake func() (Bootstrap, error)
 }
 
 type Snapshot struct {

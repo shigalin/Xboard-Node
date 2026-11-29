@@ -3,4 +3,4 @@
 package limiter
 
 // ReadTCPPeers is only implemented on Linux, where nodes run.
-func ReadTCPPeers(int) (TCPPeers, error) { return nil, nil }
+func ReadTCPPeers(...uint16) (TCPPeers, error) { return nil, nil }

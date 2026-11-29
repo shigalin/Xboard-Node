@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 )
 
@@ -34,6 +36,7 @@ type ConnTracker struct {
 	devices         *limiter.DeviceManager
 	speedLimitFunc  atomic.Pointer[func(string) *rate.Limiter]
 	deviceLimitFunc atomic.Pointer[func(string) (int, bool)]
+	listener        atomic.Pointer[tcpListener]
 }
 
 // NewConnTracker uses devices for admission; nil creates a private manager.
@@ -89,24 +92,48 @@ func (t *ConnTracker) admit(ctx context.Context, inbound, uuid, ip string) (*use
 	return us, lease, true
 }
 
-// A session that does not run over TCP has no source to look up: a TCP
-// connection from the same client port says nothing about it. Naive serves both
-// HTTP/2 and HTTP/3 and does not tell them apart.
-func quicInbound(inboundType string) bool {
-	switch inboundType {
-	case C.TypeHysteria, C.TypeHysteria2, C.TypeTUIC, C.TypeNaive:
-		return true
-	}
-	return false
+// tcpListener describes the inbound that clients connect to.
+type tcpListener struct {
+	port   uint16
+	direct bool // plain TCP transport
+	mieru  bool // Mieru over TCP rather than UDP
 }
 
-// The other inbounds also accept native UDP packets.
-func udpOverTCPInbound(inboundType string) bool {
-	switch inboundType {
-	case C.TypeVMess, C.TypeVLESS, C.TypeTrojan, C.TypeAnyTLS:
-		return true
+// SetListener records the inbound of the running config.
+func (t *ConnTracker) SetListener(nc *model.NodeSpec) {
+	t.listener.Store(&tcpListener{port: uint16(nc.ServerPort), direct: nc.DirectTCP(), mieru: strings.EqualFold(nc.Transport, "TCP")})
+}
+
+// source is the TCP connection that carries the session. A session that does
+// not run over TCP has none: a connection from the same client port says
+// nothing about it.
+func (t *ConnTracker) source(metadata adapter.InboundContext, packet bool) limiter.TCPSource {
+	listener := t.listener.Load()
+	if listener == nil || !listener.direct {
+		return limiter.TCPSource{}
 	}
-	return false
+	overTCP := !packet // the remaining inbounds also accept native UDP packets
+	switch metadata.InboundType {
+	case C.TypeHysteria, C.TypeHysteria2, C.TypeTUIC:
+		overTCP = false
+	case C.TypeNaive: // serves HTTP/2 and HTTP/3 and does not tell them apart
+		overTCP = false
+	case C.TypeMieru:
+		overTCP = listener.mieru
+	case C.TypeVMess, C.TypeVLESS, C.TypeTrojan, C.TypeAnyTLS, C.TypeSnell:
+		overTCP = true
+	}
+	if !overTCP {
+		return limiter.TCPSource{}
+	}
+	// A connection from before a port change still opens sessions. Inbounds that
+	// do not pass on the port it arrived on get the current one, under which the
+	// old connection is not found: nothing is known about such a session.
+	port := metadata.OriginDestination.Port
+	if port == 0 {
+		port = listener.port
+	}
+	return limiter.TCPSource{Port: port, Client: metadata.Source.AddrPort()}
 }
 
 func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
@@ -121,9 +148,7 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		if !quicInbound(metadata.InboundType) {
-			lease.SetSource(metadata.Source.AddrPort())
-		}
+		lease.SetSource(t.source(metadata, false))
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}
@@ -143,9 +168,7 @@ func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		if udpOverTCPInbound(metadata.InboundType) {
-			lease.SetSource(metadata.Source.AddrPort())
-		}
+		lease.SetSource(t.source(metadata, true))
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}

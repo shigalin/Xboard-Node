@@ -25,12 +25,9 @@ const (
 	offsetofDiagDest     = 24
 )
 
-// ReadTCPPeers lists the connections established on the port through the
+// ReadTCPPeers lists the connections established on the ports through the
 // kernel's socket diagnostics, which need no privileges.
-func ReadTCPPeers(port int) (TCPPeers, error) {
-	if port <= 0 || port > 65535 {
-		return nil, fmt.Errorf("invalid port %d", port)
-	}
+func ReadTCPPeers(ports ...uint16) (TCPPeers, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, netlinkInetDiag)
 	if err != nil {
 		return nil, err
@@ -42,9 +39,13 @@ func ReadTCPPeers(port int) (TCPPeers, error) {
 	}
 	peers := make(TCPPeers)
 	buffer := make([]byte, 64<<10)
-	for sequence, family := range []byte{syscall.AF_INET, syscall.AF_INET6} {
-		if err := readTCPPeers(fd, uint32(sequence+1), family, uint16(port), buffer, peers); err != nil {
-			return nil, err
+	sequence := uint32(0)
+	for _, port := range ports {
+		for _, family := range []byte{syscall.AF_INET, syscall.AF_INET6} {
+			sequence++
+			if err := readTCPPeers(fd, sequence, family, port, buffer, peers); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return peers, nil
@@ -105,7 +106,7 @@ func addTCPPeer(data []byte, port uint16, peers TCPPeers) {
 	if data[0] == syscall.AF_INET {
 		addr = netip.AddrFrom4([4]byte(data[offsetofDiagDest:]))
 	}
-	peer := netip.AddrPortFrom(addr, binary.BigEndian.Uint16(data[offsetofDiagDestPort:]))
+	peer := TCPSource{Port: port, Client: netip.AddrPortFrom(addr, binary.BigEndian.Uint16(data[offsetofDiagDestPort:]))}
 	for attrs := data[sizeofDiagMsg:]; len(attrs) >= syscall.SizeofRtAttr; {
 		length := int(binary.NativeEndian.Uint16(attrs))
 		if length < syscall.SizeofRtAttr || length > len(attrs) {

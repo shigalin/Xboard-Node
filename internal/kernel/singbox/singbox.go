@@ -164,6 +164,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	// The Router keeps it across Reload; a full restart builds a new Router.
 	tracker := NewConnTracker(s.devices.NewScope())
 	tracker.SetUserMap(buildUserMap(users))
+	tracker.SetListener(nodeConfig)
 	if s.speedLimitFunc != nil {
 		tracker.SetSpeedLimitFunc(s.speedLimitFunc)
 	}
@@ -772,6 +773,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	// Only update the user map — do NOT re-register or traffic is double-counted.
 	if s.connTracker != nil {
 		s.connTracker.SetUserMap(buildUserMap(users))
+		s.connTracker.SetListener(nodeConfig)
 	}
 
 	nlog.Core().Debug("sing-box reloaded", "users", len(users))

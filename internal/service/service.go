@@ -137,6 +137,7 @@ type Service struct {
 	deviceReportDone  chan struct{}
 	deviceHandoff     controlplane.DeviceHandoff
 	deviceHandoffWake chan struct{}
+	retryHandshake    func() (controlplane.Bootstrap, error) // nil unless the first handshake failed
 	// deviceSnapshotResults delivers the lightweight global-device refresh that
 	// follows each successful REST device report back to the main goroutine.
 	deviceSnapshotResults chan deviceSnapshotResult
@@ -318,9 +319,11 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("initial setup: %w", err)
 	}
 	defer func() { s.kernel.Stop() }()
-	if s.deviceHandoff != nil {
-		go s.reviewDeviceHandoffs(ctx)
-		s.wakeDeviceHandoff()
+	s.startDeviceHandoff(ctx)
+	var handshakes chan controlplane.Bootstrap
+	if s.retryHandshake != nil {
+		handshakes = make(chan controlplane.Bootstrap)
+		go retryHandshake(ctx, s.retryHandshake, handshakes)
 	}
 	if syncer, ok := s.source.(controlplane.DeviceBanSync); ok {
 		banCtx, cancel := context.WithCancel(ctx)
@@ -415,6 +418,10 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-wsDiscoveryTicker.C:
 			s.wsDiscovery(ctx)
 
+		case handshake := <-handshakes:
+			s.applyHandshake(handshake)
+			s.startDeviceHandoff(ctx)
+
 		case status := <-s.wsStatusCh:
 			s.handleWSStatus(ctx, status)
 
@@ -436,12 +443,8 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if bootstrap.DeviceSequenceBase > 0 {
-		s.deviceSequence.Store(bootstrap.DeviceSequenceBase)
-	}
-	if cp, ok := s.source.(controlplane.DeviceHandoff); ok && bootstrap.DeviceHandoff {
-		s.setDeviceHandoff(cp)
-	}
+	s.applyHandshake(bootstrap)
+	s.retryHandshake = bootstrap.RetryHandshake
 	if bootstrap.DeviceUsers != nil {
 		s.applyGlobalDevices(bootstrap.DeviceUsers)
 	}
