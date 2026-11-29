@@ -55,6 +55,46 @@ func TestViolationsBeforeTheFirstBanSyncAreReported(t *testing.T) {
 	}
 }
 
+// A panel that turns out to have no device bans after a first request that
+// failed leaves the node with its own cooldown.
+func TestFailedFirstBanSyncDoesNotOutliveAnUnsupportedPanel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox", DeviceLimitCooldown: 30}}
+		cp := &coldBanControlPlane{kernelTestControlPlane: &kernelTestControlPlane{node: panel.NodeConfig{Protocol: "vless"}, kcfg: cfg.Kernel}, first: errors.New("unavailable")}
+		s := NewWithControlPlane(cfg, cp)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := s.initialSetup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		cp.first = nil
+		violate := func(user int) {
+			for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
+				s.devices.Acquire(user, "", ip, 1)
+			}
+		}
+		refused := func(user int) bool {
+			lease, err := s.devices.Acquire(user, "", "192.0.2.1", 1)
+			if err == nil {
+				lease.Release()
+			}
+			return err != nil
+		}
+		violate(1) // before the panel answers that it has none
+		go s.syncDeviceBans(ctx, cp)
+		synctest.Wait()
+		violate(2)
+		time.Sleep(29 * time.Second)
+		if !refused(1) || !refused(2) {
+			t.Error("the node's own cooldown ended early")
+		}
+		time.Sleep(2 * time.Second)
+		if refused(1) || refused(2) {
+			t.Error("the node kept the panel's duration")
+		}
+	})
+}
+
 type coldBanControlPlane struct {
 	*kernelTestControlPlane
 	first error

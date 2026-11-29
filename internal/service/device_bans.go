@@ -37,6 +37,8 @@ func (s *Service) syncDeviceBans(ctx context.Context, syncer controlplane.Device
 			s.devices.ApplyDeviceBans(bans.Bans)
 			s.devices.AcknowledgeDeviceBans(reports, duration, bans.Duration)
 			s.devices.SetBanDuration(bans.Duration)
+		default:
+			s.devices.DeviceBansUnsupported()
 		}
 		timer.Reset(delay)
 	}

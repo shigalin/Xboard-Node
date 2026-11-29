@@ -30,13 +30,14 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 			return
 		}
 		var request struct {
-			UserID int                         `json:"user_id"`
-			IP     string                      `json:"ip"`
-			Answer []panel.DeviceHandoffAnswer `json:"answers"`
+			UserID    int                         `json:"user_id"`
+			IP        string                      `json:"ip"`
+			Answer    []panel.DeviceHandoffAnswer `json:"answers"`
+			SampledMS int64                       `json:"sampled_ms"`
 		}
 		var response interface{}
 		if r.Method == http.MethodGet {
-			response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: userID, NextMS: 4500}, {ID: "later", UserID: 7, NextMS: 9000}}}
+			response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: userID, NextMS: 4500}, {ID: "later", UserID: 7, NextMS: 9000}}, "now_ms": 1700000000000}
 		} else {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
@@ -47,6 +48,9 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 				answer := request.Answer[0]
 				if len(answer.IPs) != 1 || answer.IPs[0] != "198.51.100.2" || answer.Live == nil || len(answer.Live) != 0 || len(answer.Active) != 1 || answer.Active[0].IP != answer.IPs[0] || answer.Active[0].IdleMS > 1000 || answer.Sequence <= 0 {
 					t.Errorf("wrong live confirmation: %+v", answer)
+				}
+				if request.SampledMS < 1700000000000 || request.SampledMS > 1700000001000 {
+					t.Errorf("sampled at %d, not shortly after the panel answered", request.SampledMS)
 				}
 				probes.Add(1)
 				response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{}}
@@ -91,36 +95,39 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 
 type checkSource struct {
 	controlplane.ControlPlane
-	checks []panel.DeviceHandoffCheck
-	delay  time.Duration
-	fail   int // the POST that fails, from 1
-	posts  [][]panel.DeviceHandoffAnswer
-	cut    int // POSTs that ran out of time
-	onPost func()
+	checks  []panel.DeviceHandoffCheck
+	delay   time.Duration
+	fail    int // the POST that fails, from 1
+	posts   [][]panel.DeviceHandoffAnswer
+	sampled []int64
+	cut     int // POSTs that ran out of time
+	onPost  func()
 }
 
 func (c *checkSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
 	return panel.DeviceHandoffDecision{}, errors.New("not used")
 }
 
-func (c *checkSource) CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
-	if answers == nil {
-		return c.checks, nil
-	}
+func (c *checkSource) CheckDevices(context.Context) (panel.DeviceHandoffChecks, error) {
+	return panel.DeviceHandoffChecks{Checks: c.checks, NowMS: 1000000}, nil
+}
+
+func (c *checkSource) AnswerDeviceChecks(ctx context.Context, answers []panel.DeviceHandoffAnswer, sampledMS int64) error {
 	c.posts = append(c.posts, answers)
+	c.sampled = append(c.sampled, sampledMS)
 	if c.onPost != nil {
 		c.onPost()
 	}
 	select {
 	case <-ctx.Done():
 		c.cut++
-		return nil, ctx.Err()
+		return ctx.Err()
 	case <-time.After(c.delay):
 	}
 	if len(c.posts) == c.fail {
-		return nil, errors.New("busy")
+		return errors.New("busy")
 	}
-	return nil, nil
+	return nil
 }
 
 func TestDeviceChecksAnswerAllUsersInBatches(t *testing.T) {
@@ -193,6 +200,23 @@ func TestDeviceAnswersOvertakenByAReportAreSentAgain(t *testing.T) {
 		}
 	}
 
+	// After a failed request, a report still overtakes the batches that follow.
+	source := &checkSource{fail: 1}
+	for id := 1; id <= 129; id++ {
+		source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id})
+	}
+	s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+	var report int64
+	source.onPost = func() {
+		if len(source.posts) == 1 {
+			report = s.nextDeviceSequence()
+		}
+	}
+	s.probeDeviceHandoffs(context.Background())
+	if len(source.posts) != 2 || source.posts[1][0].Sequence <= report {
+		t.Fatalf("the second batch has sequence %d, the report %d", source.posts[1][0].Sequence, report)
+	}
+
 	// The report can also take its sequence between those of the answers.
 	for attempt := 0; ; attempt++ {
 		source := &checkSource{}
@@ -221,6 +245,44 @@ func TestDeviceAnswersOvertakenByAReportAreSentAgain(t *testing.T) {
 			t.Fatalf("%d requests after a report between the answers", len(source.posts))
 		}
 		return
+	}
+}
+
+// The panel compares samples of several nodes, so the users at the end are
+// sampled together with those at the start, and the time goes with the sample.
+func TestDeviceChecksAreOneSample(t *testing.T) {
+	for _, overtaken := range []bool{false, true} {
+		source := &checkSource{delay: 30 * time.Millisecond}
+		for id := 1; id <= 300; id++ {
+			source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id})
+		}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
+		lease, err := s.devices.AcquireContext(context.Background(), 300, "", "192.0.2.1", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source.onPost = func() {
+			if len(source.posts) == 1 {
+				time.Sleep(20 * time.Millisecond)
+				lease.Release()
+				if overtaken {
+					s.nextDeviceSequence()
+				}
+			}
+		}
+		s.probeDeviceHandoffs(context.Background())
+		first, last := source.sampled[0], source.sampled[len(source.sampled)-1]
+		answer := source.posts[len(source.posts)-1][43]
+		if answer.UserID != 300 || first < 1000000 || first > 1000015 {
+			t.Fatalf("overtaken=%v: answer %+v sampled at %v", overtaken, answer, source.sampled)
+		}
+		if !overtaken && (len(answer.IPs) != 1 || last != first) {
+			t.Errorf("user 300 was sampled later: %+v at %v", answer, source.sampled)
+		}
+		// What the report showed is newer, so the rest is read again.
+		if overtaken && (len(answer.IPs) != 0 || last < first+20 || last > first+300) {
+			t.Errorf("user 300 was not sampled again: %+v at %v", answer, source.sampled)
+		}
 	}
 }
 

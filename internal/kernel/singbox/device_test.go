@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"context"
+	"errors"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
@@ -214,7 +215,7 @@ func tcpSource(client string) limiter.TCPSource {
 	return limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort(client)}
 }
 
-func TestSourceIsTheConnectionsOwnPort(t *testing.T) {
+func TestSourceIsTheNodesPortAndTheClient(t *testing.T) {
 	tracker := NewConnTracker(nil)
 	metadata := testInboundContext("user-1", "192.0.2.1")
 	metadata.InboundType = "vless"
@@ -230,13 +231,7 @@ func TestSourceIsTheConnectionsOwnPort(t *testing.T) {
 			t.Errorf("%q: source = %v, want %v", network, got, want)
 		}
 	}
-	// A connection from before a port change can open sessions after it.
-	tracker.SetListener(&model.NodeSpec{ServerPort: 8443})
-	metadata.OriginDestination.Port = 443
-	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
-		t.Errorf("source after a port change = %v", got)
-	}
-	// FakeIP replaces the port with the one the client asked for.
+	// FakeIP puts the requested destination into the metadata.
 	tracker.SetListener(&model.NodeSpec{ServerPort: 443})
 	metadata.OriginDestination.Port, metadata.FakeIP = 80, true
 	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
@@ -274,5 +269,32 @@ func TestReloadedPortKeepsBothSources(t *testing.T) {
 	slices.Sort(ports)
 	if got := s.devices.SourcePorts(); !slices.Equal(got, ports) {
 		t.Errorf("source ports = %v, want %v", got, ports)
+	}
+}
+
+// Sessions inside connections from before the change must not be taken for
+// sessions over plain TCP, so the running instance is replaced.
+func TestTransportChangeReplacesTheInstance(t *testing.T) {
+	for name, specs := range map[string][2]model.NodeSpec{
+		"to tcp":   {{Protocol: "vmess", Network: "ws"}, {Protocol: "vmess", Network: "tcp"}},
+		"from tcp": {{Protocol: "vmess", Network: "tcp"}, {Protocol: "vmess", Network: "ws"}},
+		"mieru":    {{Protocol: "mieru", Transport: "UDP"}, {Protocol: "mieru", Transport: "TCP"}},
+	} {
+		s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+		users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
+		port := freePort(t)
+		for i := range specs {
+			specs[i].ListenIP, specs[i].ServerPort = "127.0.0.1", port
+		}
+		if err := s.Start(&specs[0], users, kernel.TLSCert{}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := s.Reload(&specs[1], users, kernel.TLSCert{}); !errors.Is(err, errRestartRequired) {
+			t.Errorf("%s: reload = %v", name, err)
+		}
+		if err := s.Reload(&specs[0], users, kernel.TLSCert{}); err != nil {
+			t.Errorf("%s: unchanged transport: %v", name, err)
+		}
+		s.Stop()
 	}
 }

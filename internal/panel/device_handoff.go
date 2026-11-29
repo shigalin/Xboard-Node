@@ -15,6 +15,12 @@ type DeviceHandoffCheck struct {
 	NextMS int64 `json:"next_ms"`
 }
 
+// DeviceHandoffChecks are the users to answer about. NowMS is the panel's time.
+type DeviceHandoffChecks struct {
+	Checks []DeviceHandoffCheck `json:"checks"`
+	NowMS  int64                `json:"now_ms"`
+}
+
 // DeviceUplink is how long ago an open IP last sent client data.
 type DeviceUplink struct {
 	IP     string `json:"ip"`
@@ -48,16 +54,16 @@ func (c *Client) AdmitDevice(ctx context.Context, userID int, ip string, local [
 	return decision, err
 }
 
-func (c *Client) CheckDevices(ctx context.Context, answers []DeviceHandoffAnswer) ([]DeviceHandoffCheck, error) {
-	var response struct {
-		Checks []DeviceHandoffCheck `json:"checks"`
-	}
-	var payload map[string]interface{}
-	if len(answers) > 0 {
-		payload = map[string]interface{}{"answers": answers}
-	}
-	err := c.deviceHandoff(ctx, payload, &response)
-	return response.Checks, err
+func (c *Client) CheckDevices(ctx context.Context) (DeviceHandoffChecks, error) {
+	var checks DeviceHandoffChecks
+	err := c.deviceHandoff(ctx, nil, &checks)
+	return checks, err
+}
+
+// AnswerDeviceChecks submits what the node saw at sampledMS, in the panel's time.
+func (c *Client) AnswerDeviceChecks(ctx context.Context, answers []DeviceHandoffAnswer, sampledMS int64) error {
+	var response struct{}
+	return c.deviceHandoff(ctx, map[string]interface{}{"answers": answers, "sampled_ms": sampledMS}, &response)
 }
 
 func (c *Client) deviceHandoff(ctx context.Context, payload map[string]interface{}, out interface{}) error {

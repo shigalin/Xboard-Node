@@ -68,6 +68,7 @@ type deviceState struct {
 	nextID         uint64
 	now            func() time.Time
 	pendingBans    map[int]int64 // nil when using local-only cooldown
+	panelBans      bool          // the panel has sent its bans
 	banDuration    time.Duration // of bans reported to the panel, which sets it
 	banNotify      chan struct{}
 	handoff        func(context.Context, int, string, []string) error
@@ -395,6 +396,7 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 	if m.pendingBans == nil {
 		m.pendingBans = make(map[int]int64)
 	}
+	m.panelBans = true
 	now := m.now()
 	var closers []func()
 	for uid, timestamp := range bans {
@@ -428,6 +430,22 @@ func (m *DeviceManager) ExpectDeviceBans() {
 	if m.pendingBans == nil {
 		m.pendingBans = make(map[int]int64)
 	}
+}
+
+// DeviceBansUnsupported undoes ExpectDeviceBans if the panel turns out to have
+// no device bans. It changes nothing once the panel has sent some.
+func (m *DeviceManager) DeviceBansUnsupported() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.panelBans {
+		return
+	}
+	for uid := range m.pendingBans {
+		if u := m.users[uid]; u != nil && m.cooldown < m.banDuration {
+			u.banUntil = u.banUntil.Add(m.cooldown - m.banDuration)
+		}
+	}
+	m.pendingBans = nil
 }
 
 func (m *DeviceManager) DeviceBanNotifications() <-chan struct{} { return m.banNotify }

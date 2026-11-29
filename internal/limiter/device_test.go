@@ -894,6 +894,27 @@ func TestExpectDeviceBansKeepsQueuedViolations(t *testing.T) {
 	}
 }
 
+func TestDeviceBansUnsupportedIsIgnoredOnceThePanelSentBans(t *testing.T) {
+	manager := NewDeviceManager(time.Second)
+	manager.ApplyDeviceBans(map[int]int64{})
+	mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	manager.Acquire(1, "", "192.0.2.2", 1)
+	manager.DeviceBansUnsupported()
+	if pendingBans(manager) != 1 || time.Until(manager.users[1].banUntil) < time.Minute {
+		t.Fatalf("pending %d, until %v", pendingBans(manager), manager.users[1].banUntil)
+	}
+	// A longer cooldown of its own does not lengthen a ban that has begun.
+	manager = NewDeviceManager(time.Hour)
+	manager.ExpectDeviceBans()
+	mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	manager.Acquire(1, "", "192.0.2.2", 1)
+	until := manager.users[1].banUntil
+	manager.DeviceBansUnsupported()
+	if !manager.users[1].banUntil.Equal(until) {
+		t.Fatalf("until %v, was %v", manager.users[1].banUntil, until)
+	}
+}
+
 func TestSourcePortsAreThoseOfOpenLeases(t *testing.T) {
 	manager := NewDeviceManager(0)
 	source := func(port uint16, client string) TCPSource {

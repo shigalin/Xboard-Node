@@ -714,6 +714,12 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 		return errRestartRequired
 	}
 
+	if next, running := newTCPListener(nodeConfig), newTCPListener(s.nodeConfig); next.direct != running.direct || next.mieru != running.mieru {
+		// A session opened inside an earlier connection could not be told from
+		// one over the new transport. The old instance keeps its own.
+		return errRestartRequired
+	}
+
 	kernel.LogRealityTarget(nodeConfig, s.cfg.RealityTargets)
 	cfgMap, opts, err := s.parseOptionsLocked(nodeConfig, users, tls)
 	if err != nil {

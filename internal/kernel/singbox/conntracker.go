@@ -99,9 +99,15 @@ type tcpListener struct {
 	mieru  bool // Mieru over TCP rather than UDP
 }
 
-// SetListener records the inbound of the running config.
+func newTCPListener(nc *model.NodeSpec) tcpListener {
+	return tcpListener{port: uint16(nc.ServerPort), direct: nc.DirectTCP(), mieru: strings.EqualFold(nc.Transport, "TCP")}
+}
+
+// SetListener records the inbound of the running config. The transport stays
+// the same for an instance's lifetime.
 func (t *ConnTracker) SetListener(nc *model.NodeSpec) {
-	t.listener.Store(&tcpListener{port: uint16(nc.ServerPort), direct: nc.DirectTCP(), mieru: strings.EqualFold(nc.Transport, "TCP")})
+	listener := newTCPListener(nc)
+	t.listener.Store(&listener)
 }
 
 // source is the TCP connection that carries the session. A session that does
@@ -126,15 +132,7 @@ func (t *ConnTracker) source(metadata adapter.InboundContext, packet bool) limit
 	if !overTCP {
 		return limiter.TCPSource{}
 	}
-	// A connection from before a port change still opens sessions. Those that do
-	// not carry the port it arrived on, because of their inbound or because
-	// FakeIP put the requested destination there, get the current one, under
-	// which the old connection is not found: nothing is known about them.
-	port := metadata.OriginDestination.Port
-	if port == 0 || metadata.FakeIP {
-		port = listener.port
-	}
-	return limiter.TCPSource{Port: port, Client: metadata.Source.AddrPort()}
+	return limiter.TCPSource{Port: listener.port, Client: metadata.Source.AddrPort()}
 }
 
 func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {

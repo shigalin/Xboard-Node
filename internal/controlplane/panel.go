@@ -133,8 +133,12 @@ func (p *PanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip stri
 	return p.client.AdmitDevice(ctx, userID, ip, local)
 }
 
-func (p *PanelControlPlane) CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
-	return p.client.CheckDevices(ctx, answers)
+func (p *PanelControlPlane) CheckDevices(ctx context.Context) (panel.DeviceHandoffChecks, error) {
+	return p.client.CheckDevices(ctx)
+}
+
+func (p *PanelControlPlane) AnswerDeviceChecks(ctx context.Context, answers []panel.DeviceHandoffAnswer, sampledMS int64) error {
+	return p.client.AnswerDeviceChecks(ctx, answers, sampledMS)
 }
 
 func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*panel.DeviceBans, error) {
