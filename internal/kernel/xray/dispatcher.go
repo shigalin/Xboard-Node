@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -106,7 +107,17 @@ func (d *LimitDispatcher) acquire(ctx context.Context) (*limiter.DeviceLease, in
 		return nil, 0, "", nil
 	}
 	lease, err := d.devices.AcquireContext(ctx, uid, credential, ip, limit)
+	if err == nil {
+		lease.SetSource(clientSource(ctx))
+	}
 	return lease, uid, credential, err
+}
+
+// clientSource is the client end of the connection that carries the session.
+func clientSource(ctx context.Context) netip.AddrPort {
+	source := session.InboundFromContext(ctx).Source
+	addr, _ := netip.AddrFromSlice(source.Address.IP())
+	return netip.AddrPortFrom(addr, source.Port.Value())
 }
 
 func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
@@ -321,6 +332,7 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 		}
 		return fmt.Errorf("XUDP admission: %w", err)
 	}
+	writer.lease.SetSource(clientSource(ctx))
 	return nil
 }
 

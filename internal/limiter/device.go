@@ -37,6 +37,8 @@ type deviceUser struct {
 	// one can be a newer device, which takes precedence, so the IP must ask
 	// again. A device can hold an IPv4 and an IPv6 address.
 	approved map[string]map[string]bool
+	// Last client uplink of closed connections, for IPs that are still open.
+	uplink map[string]int64
 }
 
 type handoffKey struct {
@@ -597,11 +599,25 @@ func (m *DeviceManager) releaseLocked(l *DeviceLease) func() {
 	delete(m.conns, l.id)
 	delete(l.manager.scoped, l.id)
 	u.ips[l.ip]--
+	u.leaveLocked(l)
+	return l.closer
+}
+
+// leaveLocked runs after a lease gave up its IP. The IP keeps the lease's last
+// uplink while other connections hold it open, and nothing once none do.
+func (u *deviceUser) leaveLocked(l *DeviceLease) {
 	if u.ips[l.ip] == 0 {
 		delete(u.ips, l.ip)
 		delete(u.approved, l.ip)
+		delete(u.uplink, l.ip)
+		return
 	}
-	return l.closer
+	if at := l.activity.Load(); at > u.uplink[l.ip] {
+		if u.uplink == nil {
+			u.uplink = make(map[string]int64)
+		}
+		u.uplink[l.ip] = at
+	}
 }
 
 // Transport closes may call back into Release or hold kernel-specific locks.
@@ -624,6 +640,7 @@ type DeviceLease struct {
 	id       string
 	closed   bool
 	closer   func()
+	source   netip.AddrPort
 	activity atomic.Int64
 }
 
@@ -642,6 +659,14 @@ func (l *DeviceLease) Bind(close func()) bool {
 	return true
 }
 
+// SetSource records the client end of the transport connection that carries
+// the lease. A rebind to another one replaces it.
+func (l *DeviceLease) SetSource(source netip.AddrPort) {
+	l.manager.mu.Lock()
+	l.source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
+	l.manager.mu.Unlock()
+}
+
 func (l *DeviceLease) Release() {
 	m := l.manager
 	m.mu.Lock()
@@ -656,24 +681,58 @@ func (l *DeviceLease) MarkActivity() {
 	}
 }
 
-// ObserveUser reads active leases directly rather than using the reporting
-// tracker. Only actual client uplink within the requested window is evidence
-// that a live lease is still being used.
-func (m *DeviceManager) ObserveUser(userID int, window time.Duration) (ips, active []string) {
+// CloseGone closes the connections whose client is gone, so that its IP does
+// not stay online until the kernel notices, which can take 15 minutes while
+// data waits to be sent.
+func (m *DeviceManager) CloseGone(peers TCPPeers) {
+	if len(peers) == 0 {
+		return
+	}
+	m.mu.Lock()
+	var closers []func()
+	for _, l := range m.conns {
+		if peer, known := peers[l.source]; known && peer.gone() {
+			if closer := m.releaseLocked(l); closer != nil {
+				closers = append(closers, closer)
+			}
+		}
+	}
+	m.mu.Unlock()
+	closeDevices(closers)
+}
+
+// ObserveUser reads the open IPs directly rather than using the reporting
+// tracker, with the time since each last sent client data. An IP that has sent
+// none is absent from idle. live lists the IPs whose clients are known to be
+// connected, whether or not they send anything. Without peers nothing is known
+// about the clients.
+func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, idle map[string]time.Duration, live []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ips, active = []string{}, []string{}
+	ips, idle, live = []string{}, make(map[string]time.Duration), []string{}
 	u := m.users[userID]
 	if u == nil {
 		return
 	}
-	ips = localIPs(u, "")
-	since := time.Since(deviceActivityStart) - window
 	seen := make(map[string]bool)
 	for _, l := range u.conns {
-		if last := l.activity.Load(); last > 0 && time.Duration(last) >= since && !seen[l.ip] {
+		if peer, known := peers[l.source]; known && peer.connected() && !seen[l.ip] {
 			seen[l.ip] = true
-			active = append(active, l.ip)
+			live = append(live, l.ip)
+		}
+	}
+	ips = localIPs(u, "")
+	last := maps.Clone(u.uplink)
+	if last == nil {
+		last = make(map[string]int64)
+	}
+	for _, l := range u.conns {
+		last[l.ip] = max(last[l.ip], l.activity.Load())
+	}
+	now := time.Since(deviceActivityStart)
+	for ip, at := range last {
+		if at > 0 {
+			idle[ip] = max(0, now-time.Duration(at))
 		}
 	}
 	return
@@ -725,12 +784,9 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		// Add first: rebinding the only lease to its own IP keeps the approval.
 		u.ips[ip]++
 		u.ips[oldIP]--
-		if u.ips[oldIP] == 0 {
-			delete(u.ips, oldIP)
-			delete(u.approved, oldIP)
-		}
-		l.ip = ip
 		if oldIP != ip {
+			u.leaveLocked(l)
+			l.ip = ip
 			l.activity.Store(0)
 		}
 		m.mu.Unlock()

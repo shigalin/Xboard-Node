@@ -12,6 +12,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/controlplane"
 	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
@@ -31,7 +32,7 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 		}
 		var response interface{}
 		if r.Method == http.MethodGet {
-			response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: userID, AgeMS: 2500, ReviewMS: 28000}}}
+			response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: userID, NextMS: 4500}, {ID: "later", UserID: 7, NextMS: 9000}}}
 		} else {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
@@ -40,7 +41,7 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 			}
 			if len(request.Answer) > 0 {
 				answer := request.Answer[0]
-				if len(answer.IPs) != 1 || answer.IPs[0] != "198.51.100.2" || len(answer.Active) != 1 || answer.Sequence <= 0 {
+				if len(answer.IPs) != 1 || answer.IPs[0] != "198.51.100.2" || answer.Live == nil || len(answer.Live) != 0 || len(answer.Active) != 1 || answer.Active[0].IP != answer.IPs[0] || answer.Active[0].IdleMS > 1000 || answer.Sequence <= 0 {
 					t.Errorf("wrong live confirmation: %+v", answer)
 				}
 				probes.Add(1)
@@ -76,10 +77,27 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 		t.Fatalf("unexpected admission delay: %v", delay)
 	}
 	lease.MarkActivity()
-	if next := s.probeDeviceHandoffs(context.Background()); next <= 0 || probes.Load() != 1 {
+	if next := s.probeDeviceHandoffs(context.Background()); next != 4500*time.Millisecond || probes.Load() != 1 {
 		t.Fatalf("probes=%d, next=%v", probes.Load(), next)
 	}
 	if len(s.devices.PendingDeviceBans()) != 0 {
 		t.Fatal("temporary admission produced a ban")
+	}
+}
+
+func TestDevicePeersAreOnlyReadForDirectTCP(t *testing.T) {
+	s := &Service{}
+	if s.devicePeers() != nil {
+		t.Fatal("peers were read without a config")
+	}
+	for network, direct := range map[string]bool{"": true, "tcp": true, "raw": true, "ws": false, "grpc": false, "xhttp": false, "httpupgrade": false, "h2": false} {
+		s.lastConfig = &model.NodeSpec{Network: network, ServerPort: -1}
+		if s.lastConfig.DirectTCP() != direct {
+			t.Fatalf("DirectTCP of %q = %v", network, !direct)
+		}
+		// An unusable port is a failed read, which leaves nothing known.
+		if s.devicePeers() != nil {
+			t.Fatalf("%q: peers without a port", network)
+		}
 	}
 }

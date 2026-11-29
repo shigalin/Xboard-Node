@@ -9,6 +9,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 )
@@ -214,6 +215,22 @@ func xrayLogLevel(singboxLevel string) string {
 }
 
 func buildInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
+	inbound := buildProtocolInbound(nc, users, tc)
+	if ss, ok := inbound["streamSettings"].(M); ok {
+		sockopt, _ := ss["sockopt"].(M)
+		if sockopt == nil {
+			sockopt = M{}
+			ss["sockopt"] = sockopt
+		}
+		// Notice clients that are gone, so their IPs do not stay online.
+		sockopt["tcpKeepAliveIdle"] = int(limiter.TCPKeepAliveIdle.Seconds())
+		sockopt["tcpKeepAliveInterval"] = int(limiter.TCPKeepAliveInterval.Seconds())
+		sockopt["tcpUserTimeout"] = limiter.PeerStale.Milliseconds()
+	}
+	return inbound
+}
+
+func buildProtocolInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
 	listenAddr := "::"
 	if nc.ListenIP != "" {
 		listenAddr = nc.ListenIP

@@ -93,6 +93,16 @@ type UserSpec struct {
 	DeviceLimit int
 }
 
+// DirectTCP reports whether the transport is plain TCP, with or without TLS.
+// The others can run through a CDN, whose address takes the client's place.
+func (n *NodeSpec) DirectTCP() bool {
+	switch n.Network {
+	case "", "tcp", "raw":
+		return true
+	}
+	return false
+}
+
 func (n *NodeSpec) GetProxyProtocol() bool {
 	if n == nil {
 		return false

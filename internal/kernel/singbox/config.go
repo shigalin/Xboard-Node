@@ -12,6 +12,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 	"github.com/go-viper/mapstructure/v2"
@@ -452,12 +453,20 @@ func buildInbounds(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert
 	return nil
 }
 
-func buildInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
-	base := M{
-		"tag":         nc.Protocol + "-in",
-		"listen":      "::",
-		"listen_port": nc.ServerPort,
+// listen returns the options of the inbound clients connect to. The short
+// keepalive notices clients that are gone, so their IPs do not stay online.
+func listen(tag string, port int) M {
+	return M{
+		"tag":                     tag,
+		"listen":                  "::",
+		"listen_port":             port,
+		"tcp_keep_alive":          limiter.TCPKeepAliveIdle.String(),
+		"tcp_keep_alive_interval": limiter.TCPKeepAliveInterval.String(),
 	}
+}
+
+func buildInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
+	base := listen(nc.Protocol+"-in", nc.ServerPort)
 
 	switch nc.Protocol {
 	case "shadowsocks":
@@ -592,20 +601,16 @@ func buildSnellShadowTLS(nc *model.NodeSpec, users []model.UserSpec) []M {
 	if handshakePort == 0 {
 		handshakePort = 443
 	}
-	shadowTLS := M{
-		"type":        "shadowtls",
-		"tag":         shadowTLSInboundTag,
-		"listen":      "::",
-		"listen_port": nc.ServerPort,
-		"version":     3,
-		"users":       shadowUsers,
-		"handshake": M{
-			"server":      nc.ShadowTLSServer,
-			"server_port": handshakePort,
-		},
-		"strict_mode": true,
-		"detour":      snellDetourTag,
+	shadowTLS := listen(shadowTLSInboundTag, nc.ServerPort)
+	shadowTLS["type"] = "shadowtls"
+	shadowTLS["version"] = 3
+	shadowTLS["users"] = shadowUsers
+	shadowTLS["handshake"] = M{
+		"server":      nc.ShadowTLSServer,
+		"server_port": handshakePort,
 	}
+	shadowTLS["strict_mode"] = true
+	shadowTLS["detour"] = snellDetourTag
 	return []M{shadowTLS, snell}
 }
 

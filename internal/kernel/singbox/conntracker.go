@@ -100,6 +100,7 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
+		lease.SetSource(metadata.Source.AddrPort())
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}
@@ -119,6 +120,7 @@ func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
+		lease.SetSource(metadata.Source.AddrPort())
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}

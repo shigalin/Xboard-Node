@@ -8,18 +8,27 @@ import (
 )
 
 type DeviceHandoffCheck struct {
-	ID       string `json:"id"`
-	UserID   int    `json:"user_id"`
-	AgeMS    int64  `json:"age_ms"`
-	ReviewMS int64  `json:"review_ms"`
+	ID     string `json:"id"`
+	UserID int    `json:"user_id"`
+	// Every node checks the user at the same instants. NextMS is the time left
+	// until the next one.
+	NextMS int64 `json:"next_ms"`
+}
+
+// DeviceUplink is how long ago an open IP last sent client data.
+type DeviceUplink struct {
+	IP     string `json:"ip"`
+	IdleMS int64  `json:"idle_ms"`
 }
 
 type DeviceHandoffAnswer struct {
-	ID       string   `json:"id"`
-	UserID   int      `json:"user_id"`
-	Sequence int64    `json:"sequence"`
-	IPs      []string `json:"ips"`
-	Active   []string `json:"active"`
+	ID       string         `json:"id"`
+	UserID   int            `json:"user_id"`
+	Sequence int64          `json:"sequence"`
+	IPs      []string       `json:"ips"`
+	Active   []DeviceUplink `json:"active"`
+	// Open IPs whose clients are known to be connected, sending or not.
+	Live []string `json:"live"`
 }
 
 type DeviceHandoffDecision struct {

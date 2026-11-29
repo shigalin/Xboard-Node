@@ -3,8 +3,11 @@ package xray
 import (
 	"context"
 	"encoding/binary"
+	"github.com/cedar2025/xboard-node/internal/limiter"
 	"io"
 	stdnet "net"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,8 +275,14 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 		t.Fatalf("backend read 1 = %q, %v", recvBuf[:n], err)
 	}
 
-	_, active := ld.devices.ObserveUser(u1.ID, time.Second)
-	if len(active) != 1 || active[0] != "1.1.1.1" {
+	source := func(ip string) limiter.TCPPeers {
+		return limiter.TCPPeers{netip.AddrPortFrom(netip.MustParseAddr(ip), 12345): {}}
+	}
+	_, active, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.1"))
+	if !slices.Equal(live, []string{"1.1.1.1"}) {
+		t.Fatalf("session was not tied to its client's connection: %v", live)
+	}
+	if _, used := active["1.1.1.1"]; len(active) != 1 || !used {
 		t.Fatalf("native XUDP uplink did not confirm source IP: %v", active)
 	}
 
@@ -324,6 +333,12 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 		t.Fatalf("owner downlink frame missing buffered reply: %q", rawDown.String())
 	}
 
+	if _, _, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.1")); len(live) != 0 {
+		t.Fatalf("rebound session still follows its earlier connection: %v", live)
+	}
+	if _, _, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.2")); !slices.Equal(live, []string{"1.1.1.2"}) {
+		t.Fatalf("rebound session does not follow its new connection: %v", live)
+	}
 	ips, count = ld.GetConnectionState()
 	if count != 1 || !ips[u1.ID]["1.1.1.2"] || ips[u1.ID]["1.1.1.1"] {
 		t.Fatalf("owner lease did not rebind cleanly to 1.1.1.2: count=%d, ips=%v", count, ips)

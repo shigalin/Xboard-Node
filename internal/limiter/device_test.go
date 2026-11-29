@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -408,7 +410,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 			t.Fatalf("incorrect handoff: %d %s %v", uid, ip, local)
 		}
 		// A review must be able to snapshot current leases during admission.
-		ips, active := manager.ObserveUser(uid, time.Second)
+		ips, active, _ := manager.ObserveUser(uid, nil)
 		if len(ips) != 1 || ips[0] != "192.0.2.1" || len(active) != 1 {
 			t.Fatalf("old lease was disturbed during review: %v, %v", ips, active)
 		}
@@ -428,7 +430,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 	if err := lease.Rebind("", "198.51.100.2", 1); err != nil {
 		t.Fatal(err)
 	}
-	ips, active := manager.ObserveUser(1, time.Second)
+	ips, active, _ := manager.ObserveUser(1, nil)
 	if len(ips) != 1 || ips[0] != "198.51.100.2" || len(active) != 0 {
 		t.Fatalf("rebind inherited previous IP activity: %v, %v", ips, active)
 	}
@@ -732,6 +734,136 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 	mustAcquire(t, manager, 1, "198.51.100.2", 1).Release()
 	if calls != 2 {
 		t.Fatalf("%d panel requests, want a new one after the answer", calls)
+	}
+}
+
+func TestObserveUserKeepsUplinkWhileTheIPIsOpen(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	idle := func() map[string]time.Duration {
+		_, idle, _ := manager.ObserveUser(1, nil)
+		return idle
+	}
+	first := mustAcquire(t, manager, 1, "192.0.2.1", 2)
+	second := mustAcquire(t, manager, 1, "192.0.2.1", 2)
+	if got := idle(); len(got) != 0 {
+		t.Fatalf("an IP without uplink was reported: %v", got)
+	}
+	second.MarkActivity()
+	time.Sleep(20 * time.Millisecond)
+	first.MarkActivity()
+	if got := idle()["192.0.2.1"]; got >= 20*time.Millisecond {
+		t.Fatalf("idle = %v, want the latest uplink of the IP", got)
+	}
+	// The connection that sent last closes. Others still hold the IP open.
+	before := idle()["192.0.2.1"]
+	third := mustAcquire(t, manager, 1, "192.0.2.1", 2)
+	first.Release()
+	if got := idle()["192.0.2.1"]; got < before || got >= 20*time.Millisecond {
+		t.Fatalf("idle = %v after the connection closed, was %v", got, before)
+	}
+	// One that sent earlier does not replace it.
+	second.Release()
+	if got := idle()["192.0.2.1"]; got >= 20*time.Millisecond {
+		t.Fatalf("idle = %v, an older uplink replaced the latest", got)
+	}
+
+	// A rebind leaves the uplink with the IP that sent it.
+	fourth := mustAcquire(t, manager, 1, "192.0.2.1", 2)
+	fourth.MarkActivity()
+	if err := fourth.Rebind("", "198.51.100.2", 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := idle(); len(got) != 1 || got["192.0.2.1"] >= 20*time.Millisecond {
+		t.Fatalf("idle after a rebind = %v", got)
+	}
+	// Rebinding to the same IP changes nothing.
+	fourth.MarkActivity()
+	if err := fourth.Rebind("", "198.51.100.2", 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := idle(); len(got) != 2 {
+		t.Fatalf("idle after a rebind to the same IP = %v", got)
+	}
+
+	// Closing an IP forgets it, also when it opens again.
+	third.Release()
+	mustAcquire(t, manager, 1, "192.0.2.1", 2)
+	if _, known := idle()["192.0.2.1"]; known {
+		t.Fatal("uplink from before the IP closed was kept")
+	}
+}
+
+func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
+	manager := NewDeviceManager(0)
+	at := netip.MustParseAddrPort
+	open := func(ip, source string) (*DeviceLease, chan struct{}) {
+		lease := mustAcquire(t, manager, 1, ip, 5)
+		if source != "" {
+			lease.SetSource(at(source))
+		}
+		closed := make(chan struct{})
+		lease.Bind(func() { close(closed) })
+		return lease, closed
+	}
+	isClosed := func(closed chan struct{}) bool {
+		select {
+		case <-closed:
+			return true
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
+	}
+	silent := func(d time.Duration, unanswered int) TCPPeer { return TCPPeer{Silent: d, Unanswered: unanswered} }
+	_, unknown := open("192.0.2.1", "")
+	_, elsewhere := open("192.0.2.2", "192.0.2.2:1000")
+	_, quiet := open("192.0.2.3", "[::ffff:192.0.2.3]:1000")
+	open("192.0.2.5", "192.0.2.5:1000")
+	open("192.0.2.5", "192.0.2.5:1001")
+	_, unprobed := open("192.0.2.4", "192.0.2.4:1000")
+	_, oneMissed := open("192.0.2.4", "192.0.2.4:1001")
+	peers := TCPPeers{
+		at("192.0.2.2:2000"): silent(0, 0),
+		at("192.0.2.3:1000"): silent(PeerStale, 5),
+		at("192.0.2.5:1000"): silent(0, 0),
+		at("192.0.2.5:1001"): silent(0, 0),
+		at("192.0.2.4:1000"): silent(PeerStale+time.Millisecond, 0),
+		at("192.0.2.4:1001"): silent(time.Hour, 1),
+	}
+	manager.CloseGone(nil)
+	manager.CloseGone(peers)
+	ips, _, live := manager.ObserveUser(1, peers)
+	slices.Sort(live)
+	answered := []string{"192.0.2.3", "192.0.2.5"}
+	if len(ips) != 5 || !slices.Equal(live, answered) {
+		t.Fatalf("open %v, live %v; want only the clients that answered", ips, live)
+	}
+	for _, closed := range []chan struct{}{unknown, elsewhere, quiet, unprobed, oneMissed} {
+		if isClosed(closed) {
+			t.Fatal("closed a connection whose client may be connected")
+		}
+	}
+
+	// A client that stopped answering is gone, and its IP with it unless
+	// another of its connections still holds it open.
+	peers[at("192.0.2.4:1001")] = silent(PeerStale+time.Millisecond, 2)
+	manager.CloseGone(peers)
+	ips, _, _ = manager.ObserveUser(1, peers)
+	if !isClosed(oneMissed) || isClosed(unprobed) || !slices.Contains(ips, "192.0.2.4") {
+		t.Fatalf("open %v after one of two connections died", ips)
+	}
+	peers[at("192.0.2.4:1000")] = silent(time.Minute, 2)
+	manager.CloseGone(peers)
+	ips, _, live = manager.ObserveUser(1, peers)
+	slices.Sort(live)
+	if !isClosed(unprobed) || slices.Contains(ips, "192.0.2.4") || !slices.Equal(live, answered) {
+		t.Fatalf("open %v, live %v after the client died", ips, live)
+	}
+	if _, _, live := manager.ObserveUser(1, nil); len(live) != 0 {
+		t.Fatalf("live %v without any knowledge of the clients", live)
+	}
+	if ips, _, live := manager.ObserveUser(2, peers); len(ips) != 0 || len(live) != 0 {
+		t.Fatalf("unknown user: %v %v", ips, live)
 	}
 }
 

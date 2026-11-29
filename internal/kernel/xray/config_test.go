@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -105,8 +106,10 @@ func TestBuildConfigProxyProtocolTrustedIPs(t *testing.T) {
 			}
 			inbound := cfg["inbounds"].([]M)[0]
 			sockopt, _ := inbound["streamSettings"].(M)["sockopt"].(M)
-			if !reflect.DeepEqual(sockopt, tt.want) && !(len(sockopt) == 0 && len(tt.want) == 0) {
-				t.Fatalf("sockopt = %#v, want %#v", sockopt, tt.want)
+			wantSockopt := M{"tcpKeepAliveIdle": 30, "tcpKeepAliveInterval": 10, "tcpUserTimeout": int64(45000)}
+			maps.Copy(wantSockopt, tt.want)
+			if !reflect.DeepEqual(sockopt, wantSockopt) {
+				t.Fatalf("sockopt = %#v, want %#v", sockopt, wantSockopt)
 			}
 			settings, err := parsed.Inbound[0].GetReceiverSettings().GetInstance()
 			if err != nil {

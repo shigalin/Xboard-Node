@@ -2,8 +2,13 @@ package singbox
 
 import (
 	"context"
+	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/cedar2025/xboard-node/internal/model"
 	"io"
+	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -105,20 +110,54 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 
 	_, tcpDown := tcp.UnwrapWriter()
 	tcpDown[0](1)
-	if _, active := tracker.devices.ObserveUser(1, time.Second); len(active) != 0 {
+	if _, active, _ := tracker.devices.ObserveUser(1, nil); len(active) != 0 {
 		t.Fatalf("downlink was counted as client activity: %v", active)
 	}
 
 	_, tcpUp := tcp.UnwrapReader()
 	tcpUp[0](1)
-	if _, active := tracker.devices.ObserveUser(1, time.Second); !slices.Equal(active, []string{"192.0.2.1"}) {
+	if _, active, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
 		t.Fatalf("TCP client activity was missed: %v", active)
 	}
 	tcp.Close()
 
+	if _, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{
+		netip.MustParseAddrPort("192.0.2.1:4000"): {}, netip.MustParseAddrPort("192.0.2.1:4001"): {},
+	}); len(live) != 0 {
+		t.Fatalf("session was tied to another connection: %v", live)
+	}
+	for _, packet := range []bool{false, true} {
+		metadata := testInboundContext("user-1", "192.0.2.1")
+		metadata.Source.Port = 5000
+		if packet {
+			metadata.Source.Port = 5001
+			defer tracker.RoutedPacketConnection(context.Background(), &devicePacketConn{closed: make(chan struct{})}, metadata, nil, nil).Close()
+		} else {
+			raw, peer := net.Pipe()
+			defer peer.Close()
+			defer tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil).Close()
+		}
+		peers := limiter.TCPPeers{netip.AddrPortFrom(metadata.Source.Addr, metadata.Source.Port): {}}
+		if _, _, live := tracker.devices.ObserveUser(1, peers); !slices.Equal(live, []string{"192.0.2.1"}) {
+			t.Fatalf("packet=%v: session was not tied to its client's connection: %v", packet, live)
+		}
+	}
+
 	_, udpUp := udp.UnwrapPacketReader()
 	udpUp[0](1)
-	if _, active := tracker.devices.ObserveUser(1, time.Second); !slices.Equal(active, []string{"192.0.2.1"}) {
+	if _, active, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
 		t.Fatalf("UDP client activity was missed: %v", active)
+	}
+}
+
+func TestListenersNoticeClientsThatAreGone(t *testing.T) {
+	for _, nc := range []*model.NodeSpec{
+		{Protocol: "socks", ServerPort: 1080}, {Protocol: "anytls", ServerPort: 1080}, {Protocol: "snell", Version: 5, ServerPort: 1080},
+		{Protocol: "snell", Version: 5, PSKMode: "user", ServerPort: 1080, ShadowTLSServer: "example.com"},
+	} {
+		inbound := buildInbounds(nc, nil, kernel.TLSCert{})[0]
+		if inbound["listen_port"] != 1080 || inbound["tcp_keep_alive"] != "30s" || inbound["tcp_keep_alive_interval"] != "10s" {
+			t.Fatalf("%s: listen options = %v", nc.Protocol, inbound)
+		}
 	}
 }
