@@ -8,9 +8,11 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/cert"
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/controlplane"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/tracker"
 	"golang.org/x/time/rate"
 )
 
@@ -126,6 +128,20 @@ func newTestService(k *fakeKernel) *Service {
 	k.SetSpeedLimitFunc(s.speedTracker.GetLimiter)
 	k.SetDeviceLimitFunc(s.limiter.GetDeviceLimitByUUID)
 	return s
+}
+
+func TestStatusReportsIncludeBuildVersion(t *testing.T) {
+	previous := Version
+	t.Cleanup(func() { Version = previous })
+	Version = "v1.16"
+
+	// REST reports and WebSocket status messages share buildMetrics.
+	s := newTestService(&fakeKernel{})
+	s.tracker = tracker.New()
+	s.source = controlplane.NewLocalControlPlane(&config.Config{})
+	if got := s.wsMetrics()["version"]; got != "v1.16" {
+		t.Fatalf("reported version = %v, want v1.16", got)
+	}
 }
 
 func TestApplyUserUpdatePreparesLimiterBeforeKernelUpdate(t *testing.T) {

@@ -33,6 +33,10 @@ const (
 	globalDeviceRetryInterval   = 30 * time.Second
 )
 
+// Version is this build's version, reported to the panel with the node status.
+// main sets it before any service starts.
+var Version = "dev"
+
 type Service struct {
 	cfg          *config.Config
 	source       controlplane.Source
@@ -1560,6 +1564,7 @@ func (s *Service) buildMetrics(status monitor.Status) map[string]interface{} {
 	m := make(map[string]interface{})
 	online := s.tracker.CurrentOnline()
 
+	m["version"] = Version
 	m["uptime"] = status.Uptime
 	m["goroutines"] = status.Goroutines
 

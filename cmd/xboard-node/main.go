@@ -49,6 +49,8 @@ func main() {
 		os.Exit(0)
 	}
 
+	service.Version = version
+
 	rootCfg, err := config.LoadRoot(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
