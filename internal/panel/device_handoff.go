@@ -11,8 +11,9 @@ type DeviceHandoffCheck struct {
 	ID     string `json:"id"`
 	UserID int    `json:"user_id"`
 	// Every node checks the user at the same instants. NextMS is the time left
-	// until the next one.
+	// until the next one. Due means that one is taking place.
 	NextMS int64 `json:"next_ms"`
+	Due    bool  `json:"due"`
 }
 
 // DeviceHandoffChecks are the users to answer about. NowMS is the panel's time.
@@ -60,10 +61,15 @@ func (c *Client) CheckDevices(ctx context.Context) (DeviceHandoffChecks, error) 
 	return checks, err
 }
 
-// AnswerDeviceChecks submits what the node saw at sampledMS, in the panel's time.
-func (c *Client) AnswerDeviceChecks(ctx context.Context, answers []DeviceHandoffAnswer, sampledMS int64) error {
+// DeviceSampleTime is when the node read its connections, in the panel's time:
+// at AtMS at the earliest, and up to ErrorMS later.
+type DeviceSampleTime struct{ AtMS, ErrorMS int64 }
+
+func (c *Client) AnswerDeviceChecks(ctx context.Context, answers []DeviceHandoffAnswer, sampled DeviceSampleTime) error {
 	var response struct{}
-	return c.deviceHandoff(ctx, map[string]interface{}{"answers": answers, "sampled_ms": sampledMS}, &response)
+	return c.deviceHandoff(ctx, map[string]interface{}{
+		"answers": answers, "sampled_ms": sampled.AtMS, "sampled_error_ms": sampled.ErrorMS,
+	}, &response)
 }
 
 func (c *Client) deviceHandoff(ctx context.Context, payload map[string]interface{}, out interface{}) error {

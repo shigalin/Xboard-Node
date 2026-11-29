@@ -137,7 +137,12 @@ type Service struct {
 	deviceReportDone  chan struct{}
 	deviceHandoff     controlplane.DeviceHandoff
 	deviceHandoffWake chan struct{}
-	retryHandshake    func() (controlplane.Bootstrap, error) // nil unless the first handshake failed
+	deviceWakeMu      sync.Mutex
+	deviceWakeUsers   map[int]bool // users to answer about at the next wake
+	// Samples whose answers are being sent.
+	deviceAnswers         sync.WaitGroup
+	deviceAnswersUnderWay atomic.Int64
+	retryHandshake        func() (controlplane.Bootstrap, error) // nil unless the first handshake failed
 	// deviceSnapshotResults delivers the lightweight global-device refresh that
 	// follows each successful REST device report back to the main goroutine.
 	deviceSnapshotResults chan deviceSnapshotResult

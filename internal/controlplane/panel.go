@@ -137,8 +137,8 @@ func (p *PanelControlPlane) CheckDevices(ctx context.Context) (panel.DeviceHando
 	return p.client.CheckDevices(ctx)
 }
 
-func (p *PanelControlPlane) AnswerDeviceChecks(ctx context.Context, answers []panel.DeviceHandoffAnswer, sampledMS int64) error {
-	return p.client.AnswerDeviceChecks(ctx, answers, sampledMS)
+func (p *PanelControlPlane) AnswerDeviceChecks(ctx context.Context, answers []panel.DeviceHandoffAnswer, sampled panel.DeviceSampleTime) error {
+	return p.client.AnswerDeviceChecks(ctx, answers, sampled)
 }
 
 func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*panel.DeviceBans, error) {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -680,5 +681,20 @@ func TestDeviceBanDurationOnTheWire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeviceChecksCarryThePanelsTimeAndWhatIsDue(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/server/device-handoff" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprint(w, `{"now_ms": 1700000000000, "checks": [{"id": "a", "user_id": 1, "due": true, "next_ms": 30000}, {"id": "b", "user_id": 2, "due": false, "next_ms": 7}]}`)
+	}))
+	defer server.Close()
+	got, err := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1}).CheckDevices(context.Background())
+	want := []DeviceHandoffCheck{{ID: "a", UserID: 1, Due: true, NextMS: 30000}, {ID: "b", UserID: 2, NextMS: 7}}
+	if err != nil || got.NowMS != 1700000000000 || !slices.Equal(got.Checks, want) {
+		t.Fatalf("checks = %+v, %v", got, err)
 	}
 }

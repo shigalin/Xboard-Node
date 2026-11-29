@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/controlplane"
@@ -70,7 +73,7 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 			}
 			switch result.Decision {
 			case "allow":
-				s.wakeDeviceHandoff()
+				s.wakeDeviceHandoff(userID)
 				return ctx.Err()
 			case "deny":
 				if result.BanUntil > 0 {
@@ -79,7 +82,7 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 				return errors.New("panel denied device admission")
 			case "wait":
 				if !wokeReviewer {
-					s.wakeDeviceHandoff()
+					s.wakeDeviceHandoff(userID)
 					wokeReviewer = true
 				}
 				delay := time.Duration(result.RemainingMS) * time.Millisecond
@@ -97,12 +100,26 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	})
 }
 
-func (s *Service) wakeDeviceHandoff() {
+// wakeDeviceHandoff has the reviewer answer about these users, and about those
+// the panel just asked for.
+func (s *Service) wakeDeviceHandoff(users ...int) {
 	if s.deviceHandoff != nil {
+		s.addDeviceWakeUsers(slices.Values(users))
 		select {
 		case s.deviceHandoffWake <- struct{}{}:
 		default:
 		}
+	}
+}
+
+func (s *Service) addDeviceWakeUsers(users iter.Seq[int]) {
+	s.deviceWakeMu.Lock()
+	defer s.deviceWakeMu.Unlock()
+	for user := range users {
+		if s.deviceWakeUsers == nil {
+			s.deviceWakeUsers = make(map[int]bool)
+		}
+		s.deviceWakeUsers[user] = true
 	}
 }
 
@@ -115,15 +132,29 @@ func (s *Service) reviewDeviceHandoffs(ctx context.Context) {
 	active.Stop()
 	defer active.Stop()
 
+	answered := make(map[string]time.Time)
+	var woken time.Time
 	for {
+		probe := deviceProbeAll
 		select {
 		case <-ctx.Done():
 			return
 		case <-regular.C:
 		case <-s.deviceHandoffWake:
+			// Each admission wakes the reviewer.
+			probe = deviceProbeWoken
+			if wait := deviceWakeInterval - time.Since(woken); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+			}
+			woken = time.Now()
 		case <-active.C:
+			probe = deviceProbeDue
 		}
-		if next := s.probeDeviceHandoffs(ctx); next > 0 {
+		if next := s.probeDeviceHandoffs(ctx, probe, answered); next > 0 {
 			active.Reset(next)
 		} else {
 			active.Stop()
@@ -136,70 +167,86 @@ const deviceAnswerBatch = 128
 
 const deviceCheckTimeout = 3 * time.Second // per request
 
-// probeDeviceHandoffs returns the time left until the next check.
-func (s *Service) probeDeviceHandoffs(ctx context.Context) time.Duration {
+// Users are checked at different instants. Those that fall together are
+// answered together: a check lasts five seconds.
+const (
+	deviceCheckInterval = time.Second
+	deviceCheckLength   = 5 * time.Second
+	deviceWakeInterval  = 200 * time.Millisecond
+	deviceWakeRepeat    = 2 * time.Second
+)
+
+type deviceProbe int
+
+const (
+	deviceProbeAll   deviceProbe = iota // the regular poll: all users
+	deviceProbeWoken                    // users just admitted or asked about
+	deviceProbeDue                      // users whose check takes place
+)
+
+// Samples whose answers can be under way at once. Waiting for them would miss
+// the checks that take place meanwhile.
+const maxDeviceAnswers = 32
+
+// probeDeviceHandoffs answers about the users the probe is for and returns the
+// time left until the next check. Answering about all of them each time would
+// cost the panel the square of their number. It does not wait until the answers
+// have been sent.
+func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, answered map[string]time.Time) time.Duration {
+	s.deviceWakeMu.Lock()
+	wokenUsers := s.deviceWakeUsers
+	s.deviceWakeUsers = nil
+	s.deviceWakeMu.Unlock()
 	s.devices.CloseGone(s.devicePeers())
+	requested := time.Now()
 	requestCtx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
 	response, err := s.deviceHandoff.CheckDevices(requestCtx)
 	cancel()
 	if err != nil {
 		nlog.Core().Debug("device handoff: fetch checks failed", "error", err)
+		s.addDeviceWakeUsers(maps.Keys(wokenUsers))
 		return 0
 	}
 	received := time.Now()
-	checks := response.Checks
-	if len(checks) == 0 {
-		return 0
-	}
+	maps.DeleteFunc(answered, func(_ string, at time.Time) bool { return received.Sub(at) >= deviceCheckLength })
 	var next time.Duration
-	for _, check := range checks {
+	checks := make([]panel.DeviceHandoffCheck, 0, len(response.Checks))
+	for _, check := range response.Checks {
 		// The panel schedules the next check, so that nodes answer together
 		// without an RPC loop per connection or per user.
 		if delay := time.Duration(check.NextMS) * time.Millisecond; delay > 0 && (next == 0 || delay < next) {
 			next = delay
 		}
+		// A check is answered once, and one the panel asks for repeatedly, every
+		// two seconds.
+		last, done := answered[check.ID]
+		if probe == deviceProbeWoken {
+			done = done && received.Sub(last) < deviceWakeRepeat
+		}
+		if probe == deviceProbeAll || wokenUsers[check.UserID] || (check.Due && !done) {
+			checks = append(checks, check)
+			if check.Due {
+				answered[check.ID] = received
+			}
+		}
 	}
-
-	// Nodes answer about the same user at the same time, however many others
-	// come first: all answers are from one sample, which carries its time. The
-	// panel drops those that a later device report overtook, so that they cannot
-	// restore IPs it removed. Nothing else tells the node that they were dropped.
-	sample := s.sampleDevices(checks, response.NowMS, received)
-	for rest := checks; len(rest) > 0; {
-		size := min(len(rest), deviceAnswerBatch)
-		if sample.overtaken(s) {
-			sample = s.sampleDevices(rest, response.NowMS, received)
-		}
-		// Once is enough: reports are sent every 30 seconds.
-		if s.answerDeviceChecks(ctx, sample, size) && sample.overtaken(s) {
-			sample = s.sampleDevices(rest, response.NowMS, received)
-			s.answerDeviceChecks(ctx, sample, size)
-		}
-		sample.answers, rest = sample.answers[size:], rest[size:]
+	if len(checks) > 0 {
+		s.answerDeviceChecks(ctx, checks, response.NowMS, requested, received)
 	}
 	if next > 0 {
 		// The delay counts from the response, not from the last answer.
-		next = max(time.Millisecond, next-time.Since(received))
+		next = max(deviceCheckInterval, next-time.Since(received))
 	}
 	return next
 }
 
-type deviceSample struct {
-	answers   []panel.DeviceHandoffAnswer
-	sampledMS int64 // in the panel's time
-	// The sequences are consecutive up to the last one, unless a report took one.
-	consecutive bool
-	last        int64
-}
-
-func (d *deviceSample) overtaken(s *Service) bool {
-	return !d.consecutive || s.deviceSequence.Load() != d.last
-}
-
-func (s *Service) sampleDevices(checks []panel.DeviceHandoffCheck, panelMS int64, received time.Time) *deviceSample {
-	// Taken before reading, so that nothing looks newer than it is.
-	sample := &deviceSample{sampledMS: panelMS + time.Since(received).Milliseconds(), answers: make([]panel.DeviceHandoffAnswer, 0, len(checks))}
+// answerDeviceChecks answers from one sample, which carries its time, so that
+// nodes answer about the same user at the same time however many others come
+// first. The panel read its clock at some point during the request.
+func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceHandoffCheck, panelMS int64, requested, received time.Time) {
+	sampled := panel.DeviceSampleTime{AtMS: panelMS, ErrorMS: received.Sub(requested).Milliseconds() + 1}
 	peers := s.devicePeers()
+	answers := make([]panel.DeviceHandoffAnswer, 0, len(checks))
 	for _, check := range checks {
 		sequence := s.nextDeviceSequence()
 		ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
@@ -207,24 +254,30 @@ func (s *Service) sampleDevices(checks []panel.DeviceHandoffCheck, panelMS int64
 		for ip, since := range idle {
 			active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
 		}
-		sample.answers = append(sample.answers, panel.DeviceHandoffAnswer{
+		answers = append(answers, panel.DeviceHandoffAnswer{
 			ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
 		})
-		sample.last = sequence
 	}
-	sample.consecutive = sample.last == sample.answers[0].Sequence+int64(len(checks))-1
-	return sample
-}
-
-// answerDeviceChecks reports whether the panel accepted the request.
-func (s *Service) answerDeviceChecks(ctx context.Context, sample *deviceSample, size int) bool {
-	ctx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
-	defer cancel()
-	if err := s.deviceHandoff.AnswerDeviceChecks(ctx, sample.answers[:size], sample.sampledMS); err != nil {
-		nlog.Core().Debug("device handoff: submit checks failed", "error", err)
-		return false
+	// Reading takes time as well.
+	sampled.ErrorMS += time.Since(received).Milliseconds() + 1
+	if s.deviceAnswersUnderWay.Add(1) > maxDeviceAnswers {
+		s.deviceAnswersUnderWay.Add(-1)
+		nlog.Core().Warn("device handoff: earlier answers are still under way, dropping these", "users", len(answers))
+		return
 	}
-	return true
+	s.deviceAnswers.Add(1)
+	go func() {
+		defer s.deviceAnswers.Done()
+		defer s.deviceAnswersUnderWay.Add(-1)
+		for batch := range slices.Chunk(answers, deviceAnswerBatch) {
+			requestCtx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
+			err := s.deviceHandoff.AnswerDeviceChecks(requestCtx, batch, sampled)
+			cancel()
+			if err != nil {
+				nlog.Core().Debug("device handoff: submit checks failed", "error", err)
+			}
+		}
+	}()
 }
 
 // devicePeers returns nil when nothing can be known about the clients, which
