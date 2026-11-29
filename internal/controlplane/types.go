@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/panel"
@@ -114,7 +115,7 @@ type DeviceHandoff interface {
 }
 
 type DeviceBanSync interface {
-	SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error)
+	SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*panel.DeviceBans, error)
 }
 
 type Sink interface {

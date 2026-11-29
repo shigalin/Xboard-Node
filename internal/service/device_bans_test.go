@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,12 +22,12 @@ type recoveringBanControlPlane struct {
 	calls int
 }
 
-func (p *recoveringBanControlPlane) SyncDeviceBans(context.Context, map[int]int64) (map[int]int64, error) {
+func (p *recoveringBanControlPlane) SyncDeviceBans(context.Context, map[int]int64, time.Duration) (*panel.DeviceBans, error) {
 	p.calls++
 	if p.calls == 1 {
 		return nil, errors.New("device ban API unavailable")
 	}
-	return map[int]int64{42: time.Now().Add(3 * time.Minute).UnixMilli()}, nil
+	return &panel.DeviceBans{Bans: map[int]int64{42: time.Now().Add(3 * time.Minute).UnixMilli()}, Duration: 7 * time.Minute}, nil
 }
 
 func TestDeviceBanSyncFailureDoesNotAbortStartupAndCanRecover(t *testing.T) {
@@ -56,6 +57,9 @@ func TestDeviceBanSyncFailureDoesNotAbortStartupAndCanRecover(t *testing.T) {
 		default:
 			t.Fatal("background recovery did not apply the ban")
 		}
+		if _, duration := s.devices.PendingDeviceBans(); duration != 7*time.Minute {
+			t.Fatalf("background recovery kept a ban duration of %v", duration)
+		}
 	})
 }
 
@@ -66,13 +70,15 @@ func TestDeviceBanReporterSendsLocalBreachImmediately(t *testing.T) {
 		var report struct {
 			NodeID int           `json:"node_id"`
 			Bans   map[int]int64 `json:"device_bans"`
+
+			Duration int64 `json:"device_ban_duration_ms"`
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/server/device-bans" {
 			t.Errorf("unexpected device ban request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.NodeID != 1 || len(report.Bans) != 1 {
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.NodeID != 1 || len(report.Bans) != 1 || report.Duration != 600000 {
 			t.Errorf("incorrect local ban report: node=%d bans=%v error=%v", report.NodeID, report.Bans, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -84,6 +90,7 @@ func TestDeviceBanReporterSendsLocalBreachImmediately(t *testing.T) {
 	cp := controlplane.NewPanelControlPlane(config.PanelConfig{URL: server.URL, NodeID: 1}, config.WSConfig{}, config.KernelConfig{})
 	s := &Service{devices: limiter.NewDeviceManager(0)}
 	s.devices.ApplyDeviceBans(map[int]int64{})
+	s.devices.SetBanDuration(10 * time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -103,11 +110,114 @@ func TestDeviceBanReporterSendsLocalBreachImmediately(t *testing.T) {
 	}
 	select {
 	case deadline := <-sent:
-		if deadline < start.Add(300*time.Second).UnixMilli() ||
-			deadline > time.Now().Add(300*time.Second).UnixMilli() {
-			t.Fatalf("reported deadline %d is outside the expected 300-second window", deadline)
+		if deadline < start.Add(600*time.Second).UnixMilli() ||
+			deadline > time.Now().Add(600*time.Second).UnixMilli() {
+			t.Fatalf("reported deadline %d is outside the expected 600-second window", deadline)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("device ban was not reported immediately")
+	}
+}
+
+func TestDeviceBanDurationFromThePanelIsUsedFromStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}
+		cp := &recoveringBanControlPlane{
+			kernelTestControlPlane: &kernelTestControlPlane{node: panel.NodeConfig{Protocol: "vless"}, kcfg: cfg.Kernel},
+			calls:                  1,
+		}
+		s := NewWithControlPlane(cfg, cp)
+		if err := s.initialSetup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, duration := s.devices.PendingDeviceBans(); duration != 7*time.Minute {
+			t.Fatalf("ban duration = %v", duration)
+		}
+	})
+}
+
+// settingPanel decides reports like the panel does: its setting counts from the
+// violation, and one that would already be over is not a ban.
+type settingPanel struct {
+	mu      sync.Mutex
+	setting time.Duration
+	down    bool
+	bans    map[int]int64
+}
+
+func (p *settingPanel) SyncDeviceBans(_ context.Context, reports map[int]int64, sent time.Duration) (*panel.DeviceBans, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return nil, errors.New("panel is down")
+	}
+	now := time.Now()
+	for uid, until := range reports {
+		if end := time.UnixMilli(until).Add(p.setting - sent); end.After(now) {
+			p.bans[uid] = end.UnixMilli()
+		}
+	}
+	active := make(map[int]int64)
+	for uid, until := range p.bans {
+		if until > now.UnixMilli() {
+			active[uid] = until
+		}
+	}
+	return &panel.DeviceBans{Bans: active, Duration: p.setting}, nil
+}
+
+func (p *settingPanel) set(down bool, setting time.Duration) {
+	p.mu.Lock()
+	p.down, p.setting = down, setting
+	p.mu.Unlock()
+}
+
+func TestDeviceBanFollowsASettingChangedWhileThePanelWasDown(t *testing.T) {
+	for _, test := range []struct{ before, after, outage, banned time.Duration }{
+		{24 * time.Hour, time.Minute, 0, time.Minute},
+		{24 * time.Hour, time.Minute, 30 * time.Second, time.Minute},
+		{24 * time.Hour, time.Minute, 2 * time.Minute, 2*time.Minute + 10*time.Second}, // until it is back
+		{24 * time.Hour, 24 * time.Hour, 2 * time.Minute, 24 * time.Hour},
+		{time.Minute, 10 * time.Minute, 30 * time.Second, 10 * time.Minute},
+		{time.Minute, 10 * time.Minute, 5 * time.Minute, 10 * time.Minute},
+		{time.Minute, time.Minute, 5 * time.Minute, time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			p := &settingPanel{setting: test.before, bans: make(map[int]int64)}
+			s := &Service{devices: limiter.NewDeviceManager(0)}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s.devices.ApplyDeviceBans(map[int]int64{})
+			s.devices.SetBanDuration(test.before)
+			go s.syncDeviceBans(ctx, p)
+			time.Sleep(time.Second)
+			synctest.Wait()
+
+			p.set(test.outage > 0, test.after)
+			start := time.Now()
+			_, _ = s.devices.Acquire(1, "", "192.0.2.1", 1)
+			if _, err := s.devices.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
+				t.Fatal(err)
+			}
+			time.Sleep(test.outage)
+			p.set(false, test.after)
+			// Until the node has retried, its own setting still applies.
+			time.Sleep(11 * time.Second)
+			synctest.Wait()
+			if remaining := test.banned - time.Since(start); remaining > 2*time.Second {
+				time.Sleep(remaining - 2*time.Second)
+				if _, err := s.devices.Acquire(1, "", "192.0.2.1", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
+					t.Fatalf("%+v: accepted after %v: %v", test, time.Since(start), err)
+				}
+				time.Sleep(4 * time.Second)
+			}
+			lease, err := s.devices.Acquire(1, "", "192.0.2.1", 1)
+			if err != nil {
+				t.Fatalf("%+v: still refused after %v: %v", test, time.Since(start), err)
+			}
+			lease.Release()
+			cancel()
+			synctest.Wait()
+		})
 	}
 }

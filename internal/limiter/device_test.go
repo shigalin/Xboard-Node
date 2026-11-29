@@ -93,7 +93,7 @@ func TestDeviceBanClosesSessionsAcrossNodesUntilSharedDeadline(t *testing.T) {
 		t.Fatal("local ban did not wake the reporter")
 	}
 	waitClosed(t, closedA)
-	report := a.PendingDeviceBans()
+	report, _ := a.PendingDeviceBans()
 	deadline := nowA.Add(300 * time.Second)
 	if len(report) != 1 || report[1] != deadline.UnixMilli() {
 		t.Fatalf("local report = %v, want a fixed 300-second deadline", report)
@@ -110,7 +110,7 @@ func TestDeviceBanClosesSessionsAcrossNodesUntilSharedDeadline(t *testing.T) {
 	if b.ActiveCount() != 1 {
 		t.Fatal("the ban affected an unrelated user")
 	}
-	if len(a.PendingDeviceBans()) != 0 || len(b.PendingDeviceBans()) != 0 {
+	if pendingBans(a) != 0 || pendingBans(b) != 0 {
 		t.Fatal("a shared ban was queued for publication again")
 	}
 	for _, m := range []*DeviceManager{a, b} {
@@ -148,11 +148,11 @@ func TestDeviceBanUnconfirmedByPanelKeepsLocalCooldown(t *testing.T) {
 			if _, err := m.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
 				t.Fatalf("over-limit connection: %v", err)
 			}
-			report := m.PendingDeviceBans()
+			report, _ := m.PendingDeviceBans()
 			deadline := time.UnixMilli(report[1])
 			m.ApplyDeviceBans(response(*now))
-			m.AcknowledgeDeviceBans(report)
-			if len(m.PendingDeviceBans()) != 0 {
+			m.AcknowledgeDeviceBans(report, DefaultDeviceLimitCooldown, 0)
+			if pendingBans(m) != 0 {
 				t.Fatal("a delivered report was queued again")
 			}
 			*now = deadline.Add(-time.Millisecond)
@@ -423,7 +423,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 	if err := lease.Rebind("", "198.51.100.2", 1); !errors.Is(err, ErrDeviceHandoff) {
 		t.Fatalf("expected a temporary rejection, got %v", err)
 	}
-	if len(manager.PendingDeviceBans()) != 0 {
+	if pendingBans(manager) != 0 {
 		t.Fatal("temporary rejection started a ban")
 	}
 	permitted = true
@@ -579,7 +579,7 @@ func TestDeviceHandoffApprovalDoesNotCoverNewerIPs(t *testing.T) {
 	denied = nil
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 1, true)
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 0, true)
-	if len(manager.PendingDeviceBans()) != 0 {
+	if pendingBans(manager) != 0 {
 		t.Fatal("a cross-node refusal started a ban")
 	}
 }
@@ -884,5 +884,159 @@ func waitHandoffWaiters(t *testing.T, manager *DeviceManager, want int) {
 			t.Fatalf("%d connections are waiting, want %d", waiters, want)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func pendingBans(m *DeviceManager) int {
+	pending, _ := m.PendingDeviceBans()
+	return len(pending)
+}
+
+func TestDeviceBanLastsAsLongAsThePanelSets(t *testing.T) {
+	breach := func(m *DeviceManager, uid int) {
+		t.Helper()
+		mustAcquire(t, m, uid, "192.0.2.1", 1)
+		if _, err := m.Acquire(uid, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
+			t.Fatalf("over-limit connection: %v", err)
+		}
+	}
+	for _, test := range []struct{ set, want time.Duration }{
+		{0, 5 * time.Minute}, {-time.Minute, 5 * time.Minute}, {time.Minute, time.Minute}, {24 * time.Hour, 24 * time.Hour},
+	} {
+		m, now := testDeviceManager()
+		m.SetCooldown(10 * time.Second) // only for nodes without a panel
+		m.SetBanDuration(2 * time.Hour)
+		m.SetBanDuration(test.set)
+		m.ApplyDeviceBans(map[int]int64{})
+		breach(m, 1)
+		pending, duration := m.PendingDeviceBans()
+		if duration != test.want || pending[1] != now.Add(test.want).UnixMilli() {
+			t.Fatalf("set %v: reported %v for %v", test.set, pending, duration)
+		}
+		start := *now
+		*now = start.Add(test.want - time.Millisecond)
+		if _, err := m.Acquire(1, "", "192.0.2.1", 1); !errors.Is(err, ErrDeviceLimit) {
+			t.Fatalf("set %v: ban ended early: %v", test.set, err)
+		}
+		*now = start.Add(test.want)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+	}
+
+	m, _ := testDeviceManager()
+	m.SetBanDuration(time.Hour)
+	m.SetCooldown(time.Minute)
+	if breach(m, 1); m.users[1].banUntil.Sub(m.now()) != time.Minute {
+		t.Fatal("the panel's duration replaced the cooldown of a node without panel bans")
+	}
+}
+
+func TestDeviceBanDurationChangeMovesOnlyBansThePanelHasNotAnswered(t *testing.T) {
+	m, now := testDeviceManager()
+	start := *now
+	answered := start.Add(3 * time.Minute)
+	m.ApplyDeviceBans(map[int]int64{1: answered.UnixMilli()})
+	mustAcquire(t, m, 2, "192.0.2.1", 1)
+	if _, err := m.Acquire(2, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Duration{30 * time.Minute, time.Minute, 0} {
+		m.SetBanDuration(d)
+		want := d
+		if d == 0 {
+			want = 5 * time.Minute
+		}
+		pending, duration := m.PendingDeviceBans()
+		if len(pending) != 1 || pending[2] != start.Add(want).UnixMilli() || duration != want {
+			t.Fatalf("%v: pending %v for %v", d, pending, duration)
+		}
+		if !m.users[2].banUntil.Equal(start.Add(want)) || !m.users[1].banUntil.Equal(answered) {
+			t.Fatalf("%v: banned until %v and %v", d, m.users[1].banUntil, m.users[2].banUntil)
+		}
+	}
+}
+
+func TestDeviceBanThePanelRefusedEndsByItsSetting(t *testing.T) {
+	const minute = time.Minute
+	for _, test := range []struct{ old, set, late, want time.Duration }{
+		{24 * time.Hour, minute, 2 * minute, 2 * minute}, // over as soon as the panel answers
+		{24 * time.Hour, 3 * minute, 2 * minute, 3 * minute},
+		{24 * time.Hour, 24 * time.Hour, 0, 5 * minute},
+		{24 * time.Hour, 0, 0, 5 * minute},
+		{5 * minute, 24 * time.Hour, 0, 5 * minute}, // never longer than it was
+		{minute, 24 * time.Hour, 0, minute},
+		{minute, minute, 0, minute},
+	} {
+		m, now := testDeviceManager()
+		start := *now
+		m.ApplyDeviceBans(map[int]int64{2: start.Add(time.Hour).UnixMilli()})
+		m.SetBanDuration(test.old)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		m.Acquire(1, "", "198.51.100.2", 1)
+		*now = start.Add(test.late)
+		reports, sent := m.PendingDeviceBans()
+		m.ApplyDeviceBans(map[int]int64{}) // not among the active bans
+		m.AcknowledgeDeviceBans(reports, sent, test.set)
+		m.SetBanDuration(test.set)
+		if pendingBans(m) != 0 {
+			t.Fatalf("%+v: the report is still pending", test)
+		}
+		*now = start.Add(test.want - time.Millisecond)
+		if _, err := m.Acquire(1, "", "192.0.2.1", 1); test.want > test.late && !errors.Is(err, ErrDeviceLimit) {
+			t.Fatalf("%+v: refused ban ended early: %v", test, err)
+		}
+		*now = start.Add(test.want)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		if !m.users[2].banUntil.Equal(start.Add(time.Hour)) {
+			t.Fatalf("%+v: changed the panel's ban of another user", test)
+		}
+	}
+}
+
+func TestDeviceBanThatThePanelAnsweredIsNotShortened(t *testing.T) {
+	m, now := testDeviceManager()
+	m.ApplyDeviceBans(map[int]int64{})
+	m.SetBanDuration(24 * time.Hour)
+	mustAcquire(t, m, 1, "192.0.2.1", 1)
+	m.Acquire(1, "", "198.51.100.2", 1)
+	reports, sent := m.PendingDeviceBans()
+	until := now.Add(24 * time.Hour)
+	m.ApplyDeviceBans(map[int]int64{1: until.UnixMilli()})
+	m.AcknowledgeDeviceBans(reports, sent, time.Minute)
+	if !m.users[1].banUntil.Equal(until) {
+		t.Fatalf("banned until %v, want %v", m.users[1].banUntil, until)
+	}
+
+	// A violation after the report was sent is a new one, still to be reported.
+	m, now = testDeviceManager()
+	m.ApplyDeviceBans(map[int]int64{})
+	mustAcquire(t, m, 1, "192.0.2.1", 1)
+	m.Acquire(1, "", "198.51.100.2", 1)
+	reports, sent = m.PendingDeviceBans()
+	*now = now.Add(6 * time.Minute)
+	mustAcquire(t, m, 1, "192.0.2.1", 1)
+	m.Acquire(1, "", "198.51.100.2", 1)
+	m.AcknowledgeDeviceBans(reports, sent, time.Minute)
+	if pendingBans(m) != 1 || !m.users[1].banUntil.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("acknowledged a newer violation: pending %d, until %v", pendingBans(m), m.users[1].banUntil)
+	}
+}
+
+func TestDeviceBanIsReportedAfterItEndedLocally(t *testing.T) {
+	for _, duration := range []time.Duration{time.Minute, 5 * time.Minute, 24 * time.Hour} {
+		m, now := testDeviceManager()
+		start := *now
+		m.ApplyDeviceBans(map[int]int64{})
+		m.SetBanDuration(duration)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		m.Acquire(1, "", "198.51.100.2", 1)
+		*now = start.Add(24*time.Hour - time.Millisecond)
+		pending, sent := m.PendingDeviceBans()
+		if len(pending) != 1 || pending[1] != start.Add(duration).UnixMilli() || sent != duration {
+			t.Fatalf("%v: pending %v for %v", duration, pending, sent)
+		}
+		*now = start.Add(24 * time.Hour)
+		if pendingBans(m) != 0 {
+			t.Fatalf("%v: a violation too old for any ban is still reported", duration)
+		}
 	}
 }

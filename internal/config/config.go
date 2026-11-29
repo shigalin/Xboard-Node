@@ -137,7 +137,7 @@ type KernelConfig struct {
 	GeoDataDir string `yaml:"geo_data_dir"`
 
 	// DeviceLimitCooldown is the local punishment window in seconds. Panels
-	// with global device bans use a shared 300-second window.
+	// with global device bans set it for all their nodes instead.
 	//   0  → use the default (300)
 	// Maximum 86400 (one day); larger values are rejected at load.
 	// Shared by the sing-box and xray kernels.

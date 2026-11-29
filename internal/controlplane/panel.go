@@ -137,8 +137,8 @@ func (p *PanelControlPlane) CheckDevices(ctx context.Context, answers []panel.De
 	return p.client.CheckDevices(ctx, answers)
 }
 
-func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error) {
-	return p.client.SyncDeviceBans(ctx, reports)
+func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*panel.DeviceBans, error) {
+	return p.client.SyncDeviceBans(ctx, reports, duration)
 }
 
 func (p *PanelControlPlane) Discover(ctx context.Context, metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange) (PushClient, error) {

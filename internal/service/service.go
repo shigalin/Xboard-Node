@@ -447,12 +447,13 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	}
 	if syncer, ok := s.source.(controlplane.DeviceBanSync); ok {
 		banCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		bans, err := syncer.SyncDeviceBans(banCtx, nil)
+		bans, err := syncer.SyncDeviceBans(banCtx, nil, 0)
 		cancel()
 		if err != nil {
 			nlog.Core().Warn("initial device ban sync failed; continuing startup", "error", err)
-		} else {
-			s.devices.ApplyDeviceBans(bans)
+		} else if bans != nil {
+			s.devices.ApplyDeviceBans(bans.Bans)
+			s.devices.SetBanDuration(bans.Duration)
 		}
 	}
 

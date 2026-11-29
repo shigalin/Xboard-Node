@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/model"
@@ -124,8 +125,8 @@ func (p *MachinePanelControlPlane) CheckDevices(ctx context.Context, answers []p
 	return p.client.CheckDevices(ctx, answers)
 }
 
-func (p *MachinePanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error) {
-	return p.client.SyncDeviceBans(ctx, reports)
+func (p *MachinePanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*panel.DeviceBans, error) {
+	return p.client.SyncDeviceBans(ctx, reports, duration)
 }
 
 func (p *MachinePanelControlPlane) Discover(

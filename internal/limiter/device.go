@@ -68,6 +68,7 @@ type deviceState struct {
 	nextID         uint64
 	now            func() time.Time
 	pendingBans    map[int]int64 // nil when using local-only cooldown
+	banDuration    time.Duration // of bans reported to the panel, which sets it
 	banNotify      chan struct{}
 	handoff        func(context.Context, int, string, []string) error
 	handoffCalls   map[handoffKey]*handoffCall
@@ -91,7 +92,8 @@ func NewDeviceManager(cooldown time.Duration) *DeviceManager {
 		deviceState: &deviceState{
 			users: make(map[int]*deviceUser), conns: make(map[string]*DeviceLease),
 			global: make(map[int]map[string]bool), cooldown: cooldown, now: time.Now,
-			banNotify: make(chan struct{}, 1), handoffCalls: make(map[handoffKey]*handoffCall),
+			banDuration: DefaultDeviceLimitCooldown,
+			banNotify:   make(chan struct{}, 1), handoffCalls: make(map[handoffKey]*handoffCall),
 		},
 		scoped: make(map[string]*DeviceLease),
 	}
@@ -108,6 +110,25 @@ func (m *DeviceManager) SetCooldown(d time.Duration) {
 		m.mu.Lock()
 		m.cooldown = d
 		m.mu.Unlock()
+	}
+}
+
+// SetBanDuration sets how long this node's own bans last. Zero, from a panel
+// that does not send one, means the default. Bans the panel has not answered
+// yet follow, because it takes their start from the duration sent with them.
+func (m *DeviceManager) SetBanDuration(d time.Duration) {
+	if d <= 0 {
+		d = DefaultDeviceLimitCooldown
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change := d - m.banDuration
+	m.banDuration = d
+	for uid, until := range m.pendingBans {
+		m.pendingBans[uid] = until + change.Milliseconds()
+		if u := m.users[uid]; u != nil {
+			u.banUntil = u.banUntil.Add(change)
+		}
 	}
 }
 
@@ -354,7 +375,7 @@ func (m *DeviceManager) banLocked(uid int, u *deviceUser, now time.Time) []func(
 	u.panelBan = false
 	u.banUntil = now.Add(m.cooldown)
 	if m.pendingBans != nil {
-		u.banUntil = now.Add(DefaultDeviceLimitCooldown).Truncate(time.Millisecond)
+		u.banUntil = now.Add(m.banDuration).Truncate(time.Millisecond)
 		m.pendingBans[uid] = u.banUntil.UnixMilli()
 		select {
 		case m.banNotify <- struct{}{}:
@@ -401,31 +422,50 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 
 func (m *DeviceManager) DeviceBanNotifications() <-chan struct{} { return m.banNotify }
 
-func (m *DeviceManager) PendingDeviceBans() map[int]int64 {
+// maxPendingBan is the longest ban a panel can set. An older violation cannot
+// result in a ban any more.
+const maxPendingBan = 24 * time.Hour
+
+// PendingDeviceBans returns the bans to report and how long they last. One that
+// has ended here is still reported: the panel decides how long it lasts, and
+// its setting may have become longer since.
+func (m *DeviceManager) PendingDeviceBans() (map[int]int64, time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now().UnixMilli()
+	oldest := m.now().Add(m.banDuration - maxPendingBan).UnixMilli()
 	pending := make(map[int]int64, len(m.pendingBans))
 	for uid, until := range m.pendingBans {
-		if until <= now {
+		if until <= oldest {
 			delete(m.pendingBans, uid)
 		} else {
 			pending[uid] = until
 		}
 	}
-	return pending
+	return pending, m.banDuration
 }
 
 // AcknowledgeDeviceBans runs after applying the panel response and stops
-// re-sending the delivered reports. A report the panel did not turn into an
-// active ban keeps its local cooldown: the panel compares deadlines against
-// its own clock, so a node whose clock differs cannot tell a refusal from skew.
-func (m *DeviceManager) AcknowledgeDeviceBans(reports map[int]int64) {
+// re-sending the delivered reports, which were sent with the given duration.
+// The panel compares deadlines against its own clock, so a node whose clock
+// differs cannot tell a refusal from skew: a report the panel did not turn into
+// an active ban keeps its local cooldown. It ends by the panel's current
+// setting, and by the default if that is longer, because the panel may well
+// have refused it.
+func (m *DeviceManager) AcknowledgeDeviceBans(reports map[int]int64, sent, setting time.Duration) {
+	if setting <= 0 || setting > DefaultDeviceLimitCooldown {
+		setting = DefaultDeviceLimitCooldown
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for uid, until := range reports {
-		if m.pendingBans[uid] == until {
-			delete(m.pendingBans, uid)
+		if m.pendingBans[uid] != until {
+			continue
+		}
+		delete(m.pendingBans, uid)
+		if u := m.users[uid]; u != nil {
+			if end := time.UnixMilli(until).Add(setting - sent); u.banUntil.After(end) {
+				u.banUntil = end
+			}
 		}
 	}
 }

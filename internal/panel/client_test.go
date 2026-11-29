@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 )
@@ -35,7 +36,7 @@ func TestAuthenticatedGETTransportErrorsDoNotExposeToken(t *testing.T) {
 		"config":      func(c *Client) error { _, err := c.GetConfig(); return err },
 		"users":       func(c *Client) error { _, err := c.GetUsers(); return err },
 		"devices":     func(c *Client) error { _, err := c.GetDevices(); return err },
-		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil); return err },
+		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil, 0); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cause := errors.New("transport unavailable")
@@ -78,7 +79,7 @@ func TestAuthenticatedGETErrorResponseDoesNotExposeToken(t *testing.T) {
 		"config":      func(c *Client) error { _, err := c.GetConfig(); return err },
 		"users":       func(c *Client) error { _, err := c.GetUsers(); return err },
 		"devices":     func(c *Client) error { _, err := c.GetDevices(); return err },
-		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil); return err },
+		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil, 0); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +132,7 @@ func TestAuthenticatedPOSTErrorResponsesDoNotExposeToken(t *testing.T) {
 			return c.ReportMachineStatus(1, [2]uint64{}, [2]uint64{}, [2]uint64{}, -1, -1)
 		}},
 		{"device bans", "/api/v2/server/device-bans", 3, func(c *Client) error {
-			_, err := c.SyncDeviceBans(context.Background(), map[int]int64{1: 1})
+			_, err := c.SyncDeviceBans(context.Background(), map[int]int64{1: 1}, time.Minute)
 			return err
 		}},
 	} {
@@ -625,8 +626,58 @@ func TestDeviceBanDeadlineNegotiatesLegacyAndFiveMinutePanels(t *testing.T) {
 			if _, err := client.HandshakeWithDeviceSequence(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := client.SyncDeviceBans(context.Background(), map[int]int64{42: deadline}); err != nil {
+			if _, err := client.SyncDeviceBans(context.Background(), map[int]int64{42: deadline}, 5*time.Minute); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDeviceBanDurationOnTheWire(t *testing.T) {
+	const deadline = int64(1800000000000)
+	for _, test := range []struct {
+		name       string
+		supported  bool
+		sent       time.Duration
+		answer     string
+		wantSent   int64
+		wantOffset time.Duration
+		want       time.Duration
+	}{
+		{"not set", true, 5 * time.Minute, `{"device_bans":{}}`, 300000, 0, 0},
+		{"set", true, time.Hour, `{"device_bans":{},"device_ban_duration_ms":600000}`, 3600000, 0, 10 * time.Minute},
+		{"longest", true, time.Minute, `{"device_bans":{},"device_ban_duration_ms":86400000}`, 60000, 0, 24 * time.Hour},
+		{"too long", true, time.Minute, `{"device_bans":{},"device_ban_duration_ms":86400001}`, 60000, 0, 0},
+		{"negative", true, time.Minute, `{"device_bans":{},"device_ban_duration_ms":-1}`, 60000, 0, 0},
+		{"legacy panel, longer", false, 10 * time.Minute, `{"device_bans":{}}`, 180000, -7 * time.Minute, 0},
+		{"legacy panel, shorter", false, time.Minute, `{"device_bans":{}}`, 180000, 2 * time.Minute, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v2/server/handshake" {
+					_ = json.NewEncoder(w).Encode(map[string]bool{"device_handoff_v1": test.supported})
+					return
+				}
+				if r.Method == http.MethodPost {
+					var body struct {
+						Bans     map[int]int64 `json:"device_bans"`
+						Duration int64         `json:"device_ban_duration_ms"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Duration != test.wantSent || body.Bans[42] != deadline+test.wantOffset.Milliseconds() {
+						t.Errorf("sent %+v, %v", body, err)
+					}
+				}
+				_, _ = w.Write([]byte(test.answer))
+			}))
+			defer server.Close()
+			client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
+			if _, err := client.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			for _, reports := range []map[int]int64{nil, {42: deadline}} {
+				if got, err := client.SyncDeviceBans(context.Background(), reports, test.sent); err != nil || got.Duration != test.want {
+					t.Fatalf("got %+v, %v; want %v", got, err, test.want)
+				}
 			}
 		})
 	}

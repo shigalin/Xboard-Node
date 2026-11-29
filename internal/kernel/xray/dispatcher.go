@@ -113,9 +113,14 @@ func (d *LimitDispatcher) acquire(ctx context.Context) (*limiter.DeviceLease, in
 	return lease, uid, credential, err
 }
 
-// clientSource is the client end of the connection that carries the session.
+// clientSource is the client end of the TCP connection that carries the
+// session. A native UDP session has none: a TCP connection from the same port
+// says nothing about it.
 func clientSource(ctx context.Context) netip.AddrPort {
 	source := session.InboundFromContext(ctx).Source
+	if source.Network != net.Network_TCP {
+		return netip.AddrPort{}
+	}
 	addr, _ := netip.AddrFromSlice(source.Address.IP())
 	return netip.AddrPortFrom(addr, source.Port.Value())
 }

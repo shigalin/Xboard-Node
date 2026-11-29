@@ -80,7 +80,7 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 	if next := s.probeDeviceHandoffs(context.Background()); next != 4500*time.Millisecond || probes.Load() != 1 {
 		t.Fatalf("probes=%d, next=%v", probes.Load(), next)
 	}
-	if len(s.devices.PendingDeviceBans()) != 0 {
+	if pending, _ := s.devices.PendingDeviceBans(); len(pending) != 0 {
 		t.Fatal("temporary admission produced a ban")
 	}
 }

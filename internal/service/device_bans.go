@@ -22,8 +22,8 @@ func (s *Service) syncDeviceBans(ctx context.Context, syncer controlplane.Device
 		case <-timer.C:
 		case <-s.devices.DeviceBanNotifications():
 		}
-		reports := s.devices.PendingDeviceBans()
-		bans, err := syncer.SyncDeviceBans(ctx, reports)
+		reports, duration := s.devices.PendingDeviceBans()
+		bans, err := syncer.SyncDeviceBans(ctx, reports, duration)
 		delay := interval
 		switch {
 		case err != nil:
@@ -34,8 +34,9 @@ func (s *Service) syncDeviceBans(ctx context.Context, syncer controlplane.Device
 				nlog.Core().Warn("failed to sync device bans", "error", err)
 			}
 		case bans != nil:
-			s.devices.ApplyDeviceBans(bans)
-			s.devices.AcknowledgeDeviceBans(reports)
+			s.devices.ApplyDeviceBans(bans.Bans)
+			s.devices.AcknowledgeDeviceBans(reports, duration, bans.Duration)
+			s.devices.SetBanDuration(bans.Duration)
 		}
 		timer.Reset(delay)
 	}

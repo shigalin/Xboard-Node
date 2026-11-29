@@ -3,6 +3,8 @@ package xray
 import (
 	"context"
 	"errors"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"testing"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -112,5 +114,20 @@ func TestXrayRestartKeepsDrainingSessionsAndLateSnapshots(t *testing.T) {
 	other.UpdateGlobalDevices(map[int][]string{1: {"9.9.9.9"}})
 	if _, err := fresh.Dispatch(userContext(1, "3.3.3.3"), target(false)); !errors.Is(err, limiter.ErrDeviceLimit) {
 		t.Fatalf("snapshot received before swap was lost: %v", err)
+	}
+}
+
+func TestClientSourceIsOnlyKnownForSessionsOverTCP(t *testing.T) {
+	address := net.ParseAddress("192.0.2.1")
+	for _, test := range []struct {
+		source net.Destination
+		want   string
+	}{
+		{net.TCPDestination(address, 5000), "192.0.2.1:5000"}, {net.UDPDestination(address, 5000), "invalid AddrPort"},
+	} {
+		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Source: test.source})
+		if got := clientSource(ctx); got.String() != test.want {
+			t.Errorf("%v: source = %v, want %v", test.source, got, test.want)
+		}
 	}
 }

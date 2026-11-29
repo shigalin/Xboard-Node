@@ -49,7 +49,7 @@ type Client struct {
 	// The first successful handshake reserves a panel-issued sequence block.
 	// Later discovery handshakes must not reserve a new block for the same process.
 	sequenceHandshakeDone atomic.Bool
-	deviceBanDuration     atomic.Int64
+	legacyDeviceBans      atomic.Bool
 }
 
 // NewClient creates a new panel API client.
@@ -123,11 +123,7 @@ func (c *Client) handshake(requestSequence bool) (*HandshakeResponse, error) {
 		}
 		return nil, fmt.Errorf("decode handshake: %w", err)
 	}
-	duration := config.DefaultDeviceBanDuration
-	if !hs.DeviceHandoff {
-		duration = 3 * time.Minute
-	}
-	c.deviceBanDuration.Store(duration.Milliseconds())
+	c.legacyDeviceBans.Store(!hs.DeviceHandoff)
 	return &hs, nil
 }
 
@@ -358,29 +354,39 @@ func (c *Client) GetDevices() (map[int][]string, error) {
 	return devices.Users, nil
 }
 
-// SyncDeviceBans reads active bans and, when present, submits local violations.
-// A nil result indicates a panel that does not implement the endpoint.
-func (c *Client) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error) {
+// legacyDeviceBanDuration is what a legacy panel assumes nodes' bans last.
+const legacyDeviceBanDuration = 3 * time.Minute
+
+// The longest duration the panel can set.
+const maxDeviceBanDuration = 24 * time.Hour
+
+// DeviceBans holds the active bans by user ID, as Unix milliseconds, and how
+// long new bans last. The duration is zero if the panel does not set one.
+type DeviceBans struct {
+	Bans     map[int]int64
+	Duration time.Duration
+}
+
+// SyncDeviceBans reads active bans and, when present, submits local violations,
+// which last for the given duration. A nil result indicates a panel that does
+// not implement the endpoint.
+func (c *Client) SyncDeviceBans(ctx context.Context, reports map[int]int64, duration time.Duration) (*DeviceBans, error) {
 	method := http.MethodGet
 	var body []byte
 	if len(reports) != 0 {
 		method = http.MethodPost
-		duration := c.deviceBanDuration.Load()
-		current := config.DefaultDeviceBanDuration.Milliseconds()
-		if duration == 0 {
-			duration = current
-		}
 		wireReports := reports
-		if duration < current {
+		if c.legacyDeviceBans.Load() {
 			// A legacy panel assumes reports started three minutes before
 			// their deadline. Translate the deadline while preserving that
 			// start time for retry suppression.
 			wireReports = make(map[int]int64, len(reports))
 			for id, deadline := range reports {
-				wireReports[id] = deadline - current + duration
+				wireReports[id] = deadline - (duration - legacyDeviceBanDuration).Milliseconds()
 			}
+			duration = legacyDeviceBanDuration
 		}
-		payload := map[string]interface{}{"device_bans": wireReports, "device_ban_duration_ms": duration}
+		payload := map[string]interface{}{"device_bans": wireReports, "device_ban_duration_ms": duration.Milliseconds()}
 		c.injectAuth(payload)
 		var err error
 		body, err = json.Marshal(payload)
@@ -400,7 +406,8 @@ func (c *Client) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map
 		return nil, fmt.Errorf("sync device bans: status %d", resp.StatusCode)
 	}
 	var result struct {
-		Bans map[int]int64 `json:"device_bans"`
+		Bans     map[int]int64 `json:"device_bans"`
+		Duration int64         `json:"device_ban_duration_ms"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode device bans: %w", err)
@@ -408,7 +415,10 @@ func (c *Client) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map
 	if result.Bans == nil {
 		return nil, fmt.Errorf("sync device bans: missing device_bans")
 	}
-	return result.Bans, nil
+	if result.Duration < 0 || result.Duration > maxDeviceBanDuration.Milliseconds() {
+		result.Duration = 0
+	}
+	return &DeviceBans{Bans: result.Bans, Duration: time.Duration(result.Duration) * time.Millisecond}, nil
 }
 
 // PushTraffic submits per-user traffic data

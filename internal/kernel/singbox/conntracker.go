@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
 	singM "github.com/sagernet/sing/common/metadata"
@@ -88,6 +89,26 @@ func (t *ConnTracker) admit(ctx context.Context, inbound, uuid, ip string) (*use
 	return us, lease, true
 }
 
+// A session that does not run over TCP has no source to look up: a TCP
+// connection from the same client port says nothing about it. Naive serves both
+// HTTP/2 and HTTP/3 and does not tell them apart.
+func quicInbound(inboundType string) bool {
+	switch inboundType {
+	case C.TypeHysteria, C.TypeHysteria2, C.TypeTUIC, C.TypeNaive:
+		return true
+	}
+	return false
+}
+
+// The other inbounds also accept native UDP packets.
+func udpOverTCPInbound(inboundType string) bool {
+	switch inboundType {
+	case C.TypeVMess, C.TypeVLESS, C.TypeTrojan, C.TypeAnyTLS:
+		return true
+	}
+	return false
+}
+
 func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
 	us, lease, ok := t.admit(ctx, metadata.Inbound, metadata.User, metadata.Source.Addr.String())
 	if !ok {
@@ -100,7 +121,9 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		lease.SetSource(metadata.Source.AddrPort())
+		if !quicInbound(metadata.InboundType) {
+			lease.SetSource(metadata.Source.AddrPort())
+		}
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}
@@ -120,7 +143,9 @@ func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		lease.SetSource(metadata.Source.AddrPort())
+		if udpOverTCPInbound(metadata.InboundType) {
+			lease.SetSource(metadata.Source.AddrPort())
+		}
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}

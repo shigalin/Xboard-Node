@@ -43,8 +43,8 @@
 #       custom_config: "/etc/xboard-node/sing-box.json"
 
 # ── Device (IP) limit ──
-# Shared by sing-box and Xray. Panels with global device bans enforce a
-# 300-second cooldown across their nodes. The setting below applies to
+# Shared by sing-box and Xray. Panels with global device bans set the ban
+# duration for all their nodes, 5 minutes by default. The setting below applies to
 # standalone nodes and nodes connected to panels without global device bans.
 # kernel:
 #   device_limit_cooldown: 300  # 0 = default (300s), max 86400 (1 day)

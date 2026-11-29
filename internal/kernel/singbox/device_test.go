@@ -128,6 +128,7 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 	}
 	for _, packet := range []bool{false, true} {
 		metadata := testInboundContext("user-1", "192.0.2.1")
+		metadata.InboundType = "vmess"
 		metadata.Source.Port = 5000
 		if packet {
 			metadata.Source.Port = 5001
@@ -158,6 +159,48 @@ func TestListenersNoticeClientsThatAreGone(t *testing.T) {
 		inbound := buildInbounds(nc, nil, kernel.TLSCert{})[0]
 		if inbound["listen_port"] != 1080 || inbound["tcp_keep_alive"] != "30s" || inbound["tcp_keep_alive_interval"] != "10s" {
 			t.Fatalf("%s: listen options = %v", nc.Protocol, inbound)
+		}
+	}
+}
+
+func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
+	for inboundType, want := range map[string][2]bool{ // connections, packets
+		"vmess": {true, true}, "vless": {true, true}, "trojan": {true, true}, "anytls": {true, true},
+		"shadowsocks": {true, false}, "snell": {true, false}, "socks": {true, false}, "mixed": {true, false}, "http": {true, false}, "mieru": {true, false},
+		"hysteria": {false, false}, "hysteria2": {false, false}, "tuic": {false, false}, "naive": {false, false},
+	} {
+		for i, packet := range []bool{false, true} {
+			tracker := NewConnTracker(nil)
+			tracker.SetUserMap(map[string]int{"user-1": 1})
+			tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
+			metadata := testInboundContext("user-1", "192.0.2.1")
+			metadata.InboundType = inboundType
+			metadata.Source.Port = 5000
+			closed := make(chan struct{})
+			if packet {
+				tracker.RoutedPacketConnection(context.Background(), &devicePacketConn{closed: closed}, metadata, nil, nil)
+			} else {
+				raw, peer := net.Pipe()
+				go func() { io.Copy(io.Discard, peer); close(closed) }()
+				tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
+			}
+			source := netip.AddrPortFrom(metadata.Source.Addr, metadata.Source.Port)
+			_, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{source: {}})
+			if tied := len(live) == 1; tied != want[i] {
+				t.Errorf("%s, packet=%v: tied to the client's TCP connection = %v", inboundType, packet, tied)
+			}
+			// The client's TCP connection from the same port is dead.
+			tracker.devices.CloseGone(limiter.TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
+			select {
+			case <-closed:
+				if !want[i] {
+					t.Errorf("%s, packet=%v: closed a session that does not use that connection", inboundType, packet)
+				}
+			case <-time.After(50 * time.Millisecond):
+				if want[i] {
+					t.Errorf("%s, packet=%v: kept a session whose client is gone", inboundType, packet)
+				}
+			}
 		}
 	}
 }
