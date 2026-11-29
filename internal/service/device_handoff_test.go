@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -99,7 +101,7 @@ func TestDeviceHandoffContinuesAfterPanelWait(t *testing.T) {
 
 // probeAll waits until the answers have been sent.
 func probeAll(s *Service) time.Duration {
-	next := s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[string]time.Time))
+	next, _ := s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[deviceAnswer]time.Time))
 	s.deviceAnswers.Wait()
 	return next
 }
@@ -278,7 +280,7 @@ func TestDeviceCheckDoesNotWaitForItsAnswers(t *testing.T) {
 	}
 	s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
 	start := time.Now()
-	next := s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[string]time.Time))
+	next, _ := s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[deviceAnswer]time.Time))
 	if took := time.Since(start); took > 500*time.Millisecond || (next+took-30*time.Second).Abs() > 100*time.Millisecond {
 		t.Fatalf("the probe took %v, next check after %v", took, next)
 	}
@@ -297,7 +299,7 @@ func TestDeviceAnswersUnderWayAreLimited(t *testing.T) {
 	source := &checkSource{delay: 300 * time.Millisecond, checks: []panel.DeviceHandoffCheck{{ID: "check", UserID: 1}}}
 	s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
 	for range 2 * maxDeviceAnswers {
-		s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[string]time.Time))
+		s.probeDeviceHandoffs(context.Background(), deviceProbeAll, make(map[deviceAnswer]time.Time))
 	}
 	s.deviceAnswers.Wait()
 	if len(source.posts) != maxDeviceAnswers {
@@ -322,12 +324,19 @@ func TestDeviceProbesAnswerAboutTheUsersTheyAreFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := &checkSource{}
 		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}
-		answered := make(map[string]time.Time)
-		run := func(probe deviceProbe, due ...bool) (users []int) {
+		answered := make(map[deviceAnswer]time.Time)
+		// A user's state: "" nothing, "1" check 1 takes place, "?" asked, "1?" both.
+		run := func(probe deviceProbe, states ...string) (users []int) {
 			source.mu.Lock()
 			source.posts, source.checks = nil, nil
-			for i, d := range due {
-				source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: fmt.Sprint(i + 1), UserID: i + 1, Due: d, NextMS: 30000})
+			for i, state := range states {
+				check := panel.DeviceHandoffCheck{ID: fmt.Sprint(i + 1), UserID: i + 1, NextMS: 30000}
+				number, asked := strings.CutSuffix(state, "?")
+				if check.Asked = asked; number != "" {
+					n, _ := strconv.Atoi(number)
+					check.Check = &n
+				}
+				source.checks = append(source.checks, check)
 			}
 			source.mu.Unlock()
 			s.probeDeviceHandoffs(context.Background(), probe, answered)
@@ -340,43 +349,56 @@ func TestDeviceProbesAnswerAboutTheUsersTheyAreFor(t *testing.T) {
 			return users
 		}
 		check := func(what string, got []int, want ...int) {
+			t.Helper()
 			if !slices.Equal(got, want) {
 				t.Errorf("%s: answered about %v, want %v", what, got, want)
 			}
 		}
-		check("only those due", run(deviceProbeDue, true, false, true), 1, 3)
-		check("another becomes due", run(deviceProbeDue, true, true, true), 2)
-		check("none again", run(deviceProbeDue, true, true, true))
-		check("all at the regular poll", run(deviceProbeAll, true, true, false, false), 1, 2, 3, 4)
-		check("not due does not count as answered", run(deviceProbeDue, true, true, true, true), 4)
-		time.Sleep(deviceCheckLength - time.Millisecond)
-		check("still the same check", run(deviceProbeDue, true, true, true, true))
-		time.Sleep(time.Millisecond)
-		check("the next check", run(deviceProbeDue, true, true, true, true), 1, 2, 3, 4)
-		time.Sleep(deviceCheckLength)
-		check("the regular poll counts", append(run(deviceProbeAll, true, true), run(deviceProbeDue, true, true)...), 1, 2)
+		check("only those in a check", run(deviceProbeDue, "1", "", "0"), 1, 3)
+		check("another check begins", run(deviceProbeDue, "1", "-2", "0"), 2)
+		check("none again", run(deviceProbeDue, "1", "-2", "0"))
+		check("the next check of one", run(deviceProbeDue, "2", "-1", "0"), 1, 2)
+		check("all at the regular poll", run(deviceProbeAll, "2", "-1", "", ""), 1, 2, 3, 4)
+		check("outside a check does not count", run(deviceProbeDue, "2", "-1", "0", "0"), 4)
+		time.Sleep(2*deviceCheckLength - time.Millisecond)
+		check("remembered as long as the check lasts", run(deviceProbeDue, "2", "-1", "", "0"))
+		time.Sleep(2 * deviceCheckLength)
+		check("the regular poll counts", append(run(deviceProbeAll, "3", "3"), run(deviceProbeDue, "3", "3")...), 1, 2)
 
-		// The panel asks again every two seconds at most.
-		check("just answered", run(deviceProbeWoken, true, true, false))
-		time.Sleep(deviceWakeRepeat)
-		check("asked again", run(deviceProbeWoken, true, false, false), 1)
-		check("but not by the timer", run(deviceProbeDue, true, true))
-		check("nobody was asked for", run(deviceProbeWoken, false, false, false))
+		// Questions are for the wake, every two seconds at most.
+		time.Sleep(2 * deviceCheckLength)
+		check("not by the timer", run(deviceProbeDue, "?", "?"))
+		check("asked", run(deviceProbeWoken, "?", "", "?"), 1, 3)
+		time.Sleep(deviceWakeRepeat - time.Millisecond)
+		check("just answered", run(deviceProbeWoken, "?", "?", ""), 2)
+		time.Sleep(time.Millisecond)
+		check("asked again", run(deviceProbeWoken, "?", "?", ""), 1)
+		check("nobody was asked for", run(deviceProbeWoken, "", "", ""))
+
+		// An answer to a question is not one to the check that follows it, nor the
+		// other way round.
+		check("the check that follows", run(deviceProbeDue, "5?", "5?"), 1, 2)
+		check("once", run(deviceProbeDue, "5?", "5?"))
+		time.Sleep(2 * deviceCheckLength)
+		check("a check", run(deviceProbeDue, "6", ""), 1)
+		check("then asked about it", run(deviceProbeWoken, "6?", ""), 1)
+		check("a check begins with the wake", run(deviceProbeWoken, "", "6"), 2)
+		check("and is answered", run(deviceProbeDue, "", "6"))
 
 		// An admission here concerns that user only, at once.
 		s.wakeDeviceHandoff(3)
 		s.wakeDeviceHandoff(2, 7)
-		check("admitted here", run(deviceProbeWoken, true, false, false), 2, 3)
-		check("once", run(deviceProbeWoken, true, false, false))
+		check("admitted here", run(deviceProbeWoken, "6?", "", ""), 2, 3)
+		check("once", run(deviceProbeWoken, "6?", "", ""))
 		s.wakeDeviceHandoff(1)
-		check("although just answered", run(deviceProbeWoken, true, false), 1)
+		check("although just answered", run(deviceProbeWoken, "6?", ""), 1)
 		s.wakeDeviceHandoff(2)
 		source.failFetch = true
-		check("the request failed", run(deviceProbeWoken, false, false))
+		check("the request failed", run(deviceProbeWoken, "", ""))
 		source.failFetch = false
-		check("it is made up for", run(deviceProbeDue, false, false), 2)
+		check("it is made up for", run(deviceProbeDue, "", ""), 2)
 
-		time.Sleep(deviceCheckLength)
+		time.Sleep(2 * deviceCheckLength)
 		if run(deviceProbeDue); len(answered) != 0 {
 			t.Errorf("kept %v", answered)
 		}
@@ -410,32 +432,137 @@ func TestDeviceReviewerDoesNotFollowEveryWake(t *testing.T) {
 	})
 }
 
-func TestDeviceReviewerProbesByTimerAndRegularly(t *testing.T) {
+// panelChecks answers like the panel for one user, whose request was at start.
+type panelChecks struct {
+	checkSource
+	start   time.Time
+	woken   time.Time
+	failed  func(elapsed float64) bool
+	fetches int
+}
+
+func (p *panelChecks) CheckDevices(context.Context) (panel.DeviceHandoffChecks, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetches++
+	elapsed := time.Since(p.start).Seconds()
+	if p.failed != nil && p.failed(elapsed) {
+		return panel.DeviceHandoffChecks{}, errors.New("unavailable")
+	}
+	check := panel.DeviceHandoffCheck{ID: "a", UserID: 1, Asked: time.Since(p.woken) <= 5*time.Second}
+	for number, at := range []float64{7, 17, 65, 95, 125, 155, 185, 215, 245} {
+		if elapsed+0.5 >= at && elapsed+0.5 <= at+5 {
+			check.Check = &[]int{number - 2}[0]
+		}
+		if check.NextMS == 0 && at > elapsed+0.5 {
+			check.NextMS = int64((at - elapsed) * 1000)
+		}
+	}
+	return panel.DeviceHandoffChecks{NowMS: time.Now().UnixMilli(), Checks: []panel.DeviceHandoffCheck{check, {ID: "b", UserID: 2, NextMS: 60000}}}, nil
+}
+
+// Every check of a user is sampled, whatever happens around it.
+func TestDeviceReviewerSamplesEveryCheck(t *testing.T) {
+	for name, test := range map[string]struct {
+		wakes  []float64
+		failed func(float64) bool
+		missed []int
+		answer float64 // an answer that is made up for, between checks
+	}{
+		"undisturbed":            {},
+		"asked just before":      {wakes: []float64{64, 94, 124.6}},
+		"asked in the beginning": {wakes: []float64{3, 5}},
+		"asked all the time":     {wakes: []float64{60, 62, 64, 66, 90, 92, 94, 96}},
+		"one request fails":      {failed: func(e float64) bool { return e > 94.9 && e < 95.5 }},
+		"two requests fail":      {failed: func(e float64) bool { return e > 94.9 && e < 96.5 }},
+		"none succeeds":          {failed: func(e float64) bool { return e > 90 && e < 101 }, missed: []int{95}},
+		"the regular poll fails": {failed: func(e float64) bool { return e > 31 && e < 33 }},
+		"then a question fails":  {wakes: []float64{32.5}, failed: func(e float64) bool { return e > 31 && e < 32.9 }},
+		"then one succeeds":      {wakes: []float64{32.6}, failed: func(e float64) bool { return e > 31 && e < 32.5 }},
+		"the question gets lost": {wakes: []float64{40}, failed: func(e float64) bool { return e > 39.9 && e < 40.5 }, answer: 41},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			source := &panelChecks{start: time.Now(), failed: test.failed}
+			s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source, deviceHandoffWake: make(chan struct{}, 1), cfg: &config.Config{Node: config.NodeConfig{DeviceReportInterval: 30}}}
+			ctx, cancel := context.WithCancel(context.Background())
+			time.Sleep(2 * time.Second)
+			done := make(chan struct{})
+			go func() { s.reviewDeviceHandoffs(ctx); close(done) }()
+			s.wakeDeviceHandoff()
+			for _, at := range test.wakes {
+				time.Sleep(time.Until(source.start.Add(time.Duration(at * float64(time.Second)))))
+				source.mu.Lock()
+				source.woken = time.Now()
+				source.mu.Unlock()
+				s.wakeDeviceHandoff()
+			}
+			time.Sleep(time.Until(source.start.Add(150 * time.Second)))
+			cancel()
+			<-done
+			s.deviceAnswers.Wait()
+			if test.answer > 0 && !slices.ContainsFunc(source.sampled, func(at panel.DeviceSampleTime) bool {
+				return math.Abs(time.UnixMilli(at.AtMS).Sub(source.start).Seconds()-test.answer) < 0.5
+			}) {
+				t.Errorf("%s: no answer at %v", name, test.answer)
+			}
+			others := 0
+			for _, at := range []int{7, 17, 65, 95, 125} {
+				sampled := 0
+				for i, post := range source.posts {
+					elapsed := time.UnixMilli(source.sampled[i].AtMS).Sub(source.start).Seconds()
+					if elapsed >= float64(at)-0.5 && elapsed <= float64(at)+4.5 && post[0].UserID == 1 {
+						sampled++
+					}
+					if slices.ContainsFunc(post, func(a panel.DeviceHandoffAnswer) bool { return a.UserID == 2 }) {
+						others++
+					}
+				}
+				if (sampled == 0) != slices.Contains(test.missed, at) {
+					t.Errorf("%s: %d samples in the check at %d", name, sampled, at)
+				}
+			}
+			// The other user is answered about at the regular poll only.
+			if others = others / 5; others < 4 || others > 5 {
+				t.Errorf("%s: %d answers about a user without a check", name, others)
+			}
+		})
+	}
+}
+
+// A panel that is down is not asked every second.
+func TestDeviceReviewerBacksOffWhileThePanelFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		source := &checkSource{checks: []panel.DeviceHandoffCheck{{ID: "a", UserID: 1, Due: true, NextMS: 4000}, {ID: "b", UserID: 2, NextMS: 9000}}}
+		var down atomic.Bool
+		down.Store(true)
+		source := &panelChecks{start: time.Now(), failed: func(float64) bool { return down.Load() }}
+		fetches := func() int {
+			synctest.Wait()
+			source.mu.Lock()
+			defer source.mu.Unlock()
+			return source.fetches
+		}
 		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source, deviceHandoffWake: make(chan struct{}, 1), cfg: &config.Config{Node: config.NodeConfig{DeviceReportInterval: 30}}}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { s.reviewDeviceHandoffs(ctx); close(done) }()
 		s.wakeDeviceHandoff()
-		answers := func() (users []int) {
-			synctest.Wait()
-			for _, post := range source.sent() {
-				for _, answer := range post {
-					users = append(users, answer.UserID)
-				}
-			}
-			return users
+		time.Sleep(3500 * time.Millisecond)
+		if n := fetches(); n != 3 {
+			t.Errorf("%d requests in the first 3.5 seconds, want 3 (after 0, 1 and 3)", n)
 		}
-		// Woken at once, then by the timer every four seconds, about the same check
-		// every eight; the regular poll after thirty.
-		time.Sleep(29 * time.Second)
-		if got := answers(); len(got) < 3 || slices.Contains(got, 2) {
-			t.Errorf("before the regular poll: answered about %v", got)
+		time.Sleep(10 * time.Minute)
+		if n := fetches(); n > 60 {
+			t.Errorf("%d requests in ten minutes", n)
 		}
+		// Once it answers, the next failure is followed up at once again.
+		down.Store(false)
+		time.Sleep(time.Minute)
+		down.Store(true)
+		before := fetches()
+		s.wakeDeviceHandoff()
 		time.Sleep(1500 * time.Millisecond)
-		if got := answers(); !slices.Contains(got, 2) {
-			t.Errorf("after the regular poll: answered about %v", got)
+		if n := fetches() - before; n != 2 {
+			t.Errorf("%d requests after a new failure, want 2", n)
 		}
 		cancel()
 		<-done
@@ -489,6 +616,49 @@ func TestDeviceCheckInstantDoesNotDriftWithASlowResponse(t *testing.T) {
 	}
 }
 
+// Dead connections are closed at least at every regular poll, also when the
+// panel cannot be reached, and one read of the connections serves an answer.
+func TestDeviceProbeReadsConnectionsOnce(t *testing.T) {
+	defer func(read func(...uint16) (limiter.TCPPeers, error)) { readTCPPeers = read }(readTCPPeers)
+	source := limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+	for name, test := range map[string]struct {
+		probe  deviceProbe
+		fail   bool
+		checks int
+		reads  int
+	}{
+		"regular poll": {deviceProbeAll, false, 0, 1}, "regular poll with answers": {deviceProbeAll, false, 1, 1}, "regular poll that fails": {deviceProbeAll, true, 1, 1},
+		"timer": {deviceProbeDue, false, 0, 0}, "timer with answers": {deviceProbeDue, false, 1, 1}, "timer that fails": {deviceProbeDue, true, 1, 0},
+		"wake": {deviceProbeWoken, false, 0, 0},
+	} {
+		reads := 0
+		readTCPPeers = func(...uint16) (limiter.TCPPeers, error) {
+			reads++
+			return limiter.TCPPeers{source: {Silent: time.Hour, Unanswered: 5}}, nil
+		}
+		number := 1
+		checks := &checkSource{failFetch: test.fail, checks: make([]panel.DeviceHandoffCheck, test.checks)}
+		for i := range checks.checks {
+			checks.checks[i] = panel.DeviceHandoffCheck{ID: "check", UserID: 1, Check: &number}
+		}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: checks}
+		lease, err := s.devices.AcquireContext(context.Background(), 1, "", "192.0.2.1", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.SetSource(source)
+		s.probeDeviceHandoffs(context.Background(), test.probe, make(map[deviceAnswer]time.Time))
+		s.deviceAnswers.Wait()
+		if ips, _, _ := s.devices.ObserveUser(1, nil); reads != test.reads || (len(ips) == 0) != (test.reads > 0) {
+			t.Errorf("%s: %d reads, open IPs %v", name, reads, ips)
+		}
+		// The answer says what is left after that.
+		if len(checks.posts) > 0 && len(checks.posts[0][0].IPs) != 0 {
+			t.Errorf("%s: answered %+v", name, checks.posts[0][0])
+		}
+	}
+}
+
 func TestDevicePeersNeedAKnownConnection(t *testing.T) {
 	s := &Service{devices: limiter.NewDeviceManager(0)}
 	if s.devicePeers() != nil {
@@ -536,7 +706,7 @@ func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 				response = map[string]interface{}{"device_bans": map[string]int64{}}
 			case "/api/v2/server/device-handoff":
 				checks.Add(1)
-				response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: 1, Due: true}}}
+				response = map[string]interface{}{"checks": []panel.DeviceHandoffCheck{{ID: "check", UserID: 1, Asked: true}}}
 				if r.Method == http.MethodPost {
 					var request struct{ Answers []panel.DeviceHandoffAnswer }
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {

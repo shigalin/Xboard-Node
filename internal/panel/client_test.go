@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -689,12 +689,13 @@ func TestDeviceChecksCarryThePanelsTimeAndWhatIsDue(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/server/device-handoff" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
-		fmt.Fprint(w, `{"now_ms": 1700000000000, "checks": [{"id": "a", "user_id": 1, "due": true, "next_ms": 30000}, {"id": "b", "user_id": 2, "due": false, "next_ms": 7}]}`)
+		fmt.Fprint(w, `{"now_ms": 1700000000000, "checks": [{"id": "a", "user_id": 1, "check": 0, "asked": true, "next_ms": 30000}, {"id": "b", "user_id": 2, "check": null, "asked": false, "next_ms": 7}]}`)
 	}))
 	defer server.Close()
 	got, err := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1}).CheckDevices(context.Background())
-	want := []DeviceHandoffCheck{{ID: "a", UserID: 1, Due: true, NextMS: 30000}, {ID: "b", UserID: 2, NextMS: 7}}
-	if err != nil || got.NowMS != 1700000000000 || !slices.Equal(got.Checks, want) {
+	first := 0
+	want := []DeviceHandoffCheck{{ID: "a", UserID: 1, Check: &first, Asked: true, NextMS: 30000}, {ID: "b", UserID: 2, NextMS: 7}}
+	if err != nil || got.NowMS != 1700000000000 || !reflect.DeepEqual(got.Checks, want) {
 		t.Fatalf("checks = %+v, %v", got, err)
 	}
 }

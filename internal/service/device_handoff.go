@@ -132,8 +132,9 @@ func (s *Service) reviewDeviceHandoffs(ctx context.Context) {
 	active.Stop()
 	defer active.Stop()
 
-	answered := make(map[string]time.Time)
+	answered := make(map[deviceAnswer]time.Time)
 	var woken time.Time
+	failures, failed := 0, deviceProbeDue
 	for {
 		probe := deviceProbeAll
 		select {
@@ -152,9 +153,24 @@ func (s *Service) reviewDeviceHandoffs(ctx context.Context) {
 			}
 			woken = time.Now()
 		case <-active.C:
-			probe = deviceProbeDue
+			// Make up for what failed.
+			probe = failed
 		}
-		if next := s.probeDeviceHandoffs(ctx, probe, answered); next > 0 {
+		next, err := s.probeDeviceHandoffs(ctx, probe, answered)
+		if err != nil {
+			// A check lasts long enough to try again.
+			nlog.Core().Debug("device handoff: fetch checks failed", "error", err)
+			next = deviceCheckInterval << min(failures, 5)
+			failures, failed = failures+1, min(failed, probe)
+		} else {
+			failures = 0
+			if probe <= failed {
+				failed = deviceProbeDue
+			} else {
+				next = deviceCheckInterval
+			}
+		}
+		if next > 0 {
 			active.Reset(next)
 		} else {
 			active.Stop()
@@ -176,8 +192,17 @@ const (
 	deviceWakeRepeat    = 2 * time.Second
 )
 
+// deviceAnswer is what a node answered to: a check of a user, by its number, or
+// the panel asking about the user.
+type deviceAnswer struct {
+	id    string
+	check int
+	asked bool
+}
+
 type deviceProbe int
 
+// Each covers the ones after it.
 const (
 	deviceProbeAll   deviceProbe = iota // the regular poll: all users
 	deviceProbeWoken                    // users just admitted or asked about
@@ -192,23 +217,25 @@ const maxDeviceAnswers = 32
 // time left until the next check. Answering about all of them each time would
 // cost the panel the square of their number. It does not wait until the answers
 // have been sent.
-func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, answered map[string]time.Time) time.Duration {
+func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, answered map[deviceAnswer]time.Time) (time.Duration, error) {
 	s.deviceWakeMu.Lock()
 	wokenUsers := s.deviceWakeUsers
 	s.deviceWakeUsers = nil
 	s.deviceWakeMu.Unlock()
-	s.devices.CloseGone(s.devicePeers())
 	requested := time.Now()
 	requestCtx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
 	response, err := s.deviceHandoff.CheckDevices(requestCtx)
 	cancel()
 	if err != nil {
-		nlog.Core().Debug("device handoff: fetch checks failed", "error", err)
 		s.addDeviceWakeUsers(maps.Keys(wokenUsers))
-		return 0
+		if probe == deviceProbeAll {
+			s.devices.CloseGone(s.devicePeers())
+		}
+		return 0, err
 	}
 	received := time.Now()
-	maps.DeleteFunc(answered, func(_ string, at time.Time) bool { return received.Sub(at) >= deviceCheckLength })
+	// Longer than a check lasts, so that none is answered twice.
+	maps.DeleteFunc(answered, func(_ deviceAnswer, at time.Time) bool { return received.Sub(at) >= 2*deviceCheckLength })
 	var next time.Duration
 	checks := make([]panel.DeviceHandoffCheck, 0, len(response.Checks))
 	for _, check := range response.Checks {
@@ -217,35 +244,45 @@ func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, an
 		if delay := time.Duration(check.NextMS) * time.Millisecond; delay > 0 && (next == 0 || delay < next) {
 			next = delay
 		}
-		// A check is answered once, and one the panel asks for repeatedly, every
-		// two seconds.
-		last, done := answered[check.ID]
-		if probe == deviceProbeWoken {
-			done = done && received.Sub(last) < deviceWakeRepeat
+		// A check is answered once, and a question of the panel, when woken for
+		// it, every two seconds. One does not stand in for the other.
+		question := deviceAnswer{id: check.ID, asked: true}
+		last, done := answered[question]
+		due := probe == deviceProbeWoken && check.Asked && (!done || received.Sub(last) >= deviceWakeRepeat)
+		if check.Check != nil {
+			_, done := answered[deviceAnswer{id: check.ID, check: *check.Check}]
+			due = due || !done
 		}
-		if probe == deviceProbeAll || wokenUsers[check.UserID] || (check.Due && !done) {
-			checks = append(checks, check)
-			if check.Due {
-				answered[check.ID] = received
-			}
+		if probe != deviceProbeAll && !wokenUsers[check.UserID] && !due {
+			continue
+		}
+		checks = append(checks, check)
+		if check.Check != nil {
+			answered[deviceAnswer{id: check.ID, check: *check.Check}] = received
+		}
+		if check.Asked {
+			answered[question] = received
 		}
 	}
-	if len(checks) > 0 {
-		s.answerDeviceChecks(ctx, checks, response.NowMS, requested, received)
+	if probe == deviceProbeAll || len(checks) > 0 {
+		peers := s.devicePeers()
+		s.devices.CloseGone(peers)
+		if len(checks) > 0 {
+			s.answerDeviceChecks(ctx, checks, peers, response.NowMS, requested, received)
+		}
 	}
 	if next > 0 {
 		// The delay counts from the response, not from the last answer.
 		next = max(deviceCheckInterval, next-time.Since(received))
 	}
-	return next
+	return next, nil
 }
 
 // answerDeviceChecks answers from one sample, which carries its time, so that
 // nodes answer about the same user at the same time however many others come
 // first. The panel read its clock at some point during the request.
-func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceHandoffCheck, panelMS int64, requested, received time.Time) {
+func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceHandoffCheck, peers limiter.TCPPeers, panelMS int64, requested, received time.Time) {
 	sampled := panel.DeviceSampleTime{AtMS: panelMS, ErrorMS: received.Sub(requested).Milliseconds() + 1}
-	peers := s.devicePeers()
 	answers := make([]panel.DeviceHandoffAnswer, 0, len(checks))
 	for _, check := range checks {
 		sequence := s.nextDeviceSequence()
@@ -280,6 +317,8 @@ func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceH
 	}()
 }
 
+var readTCPPeers = limiter.ReadTCPPeers
+
 // devicePeers returns nil when nothing can be known about the clients, which
 // leaves their uplink as the only evidence.
 func (s *Service) devicePeers() limiter.TCPPeers {
@@ -287,7 +326,7 @@ func (s *Service) devicePeers() limiter.TCPPeers {
 	if len(ports) == 0 {
 		return nil
 	}
-	peers, err := limiter.ReadTCPPeers(ports...)
+	peers, err := readTCPPeers(ports...)
 	if err != nil {
 		nlog.Core().Debug("device handoff: read TCP peers failed", "error", err)
 		return nil

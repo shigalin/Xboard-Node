@@ -11,9 +11,11 @@ type DeviceHandoffCheck struct {
 	ID     string `json:"id"`
 	UserID int    `json:"user_id"`
 	// Every node checks the user at the same instants. NextMS is the time left
-	// until the next one. Due means that one is taking place.
+	// until the next one. Check is the number of the one taking place, if any.
+	// Asked means that the panel has just asked the nodes about the user.
 	NextMS int64 `json:"next_ms"`
-	Due    bool  `json:"due"`
+	Check  *int  `json:"check"`
+	Asked  bool  `json:"asked"`
 }
 
 // DeviceHandoffChecks are the users to answer about. NowMS is the panel's time.
