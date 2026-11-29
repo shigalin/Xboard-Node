@@ -33,9 +33,10 @@ type WSEvent struct {
 	DeltaUsers  []User // users affected by the delta
 
 	// Device sync fields
-	DeviceUsers map[int][]string // userID -> IPs (for sync.devices)
-	DeviceBans  map[int]int64    // userID -> Unix milliseconds (for sync.devices)
-	NodeID      int
+	DeviceUsers  map[int][]string // userID -> IPs (for sync.devices)
+	DeviceReview bool
+	DeviceBans   map[int]int64 // userID -> Unix milliseconds (for sync.devices)
+	NodeID       int
 
 	// Machine node discovery fields (for sync.nodes)
 	Nodes []MachineNode
@@ -77,6 +78,7 @@ type syncUserDeltaPayload struct {
 type syncDevicesPayload struct {
 	Users     map[int][]string `json:"users"`
 	Bans      map[int]int64    `json:"device_bans"`
+	Review    bool             `json:"device_review"`
 	Timestamp int64            `json:"timestamp"`
 	NodeID    int              `json:"node_id"`
 }
@@ -444,6 +446,7 @@ func (w *WSClient) handleDataEvent(msg wsMessage) {
 		}
 		event.DeviceUsers = p.Users
 		event.DeviceBans = p.Bans
+		event.DeviceReview = p.Review
 		event.NodeID = p.NodeID
 
 	case WSEventSyncNodes:

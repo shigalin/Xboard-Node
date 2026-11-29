@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/pipe"
 
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/nlog"
@@ -104,7 +105,7 @@ func (d *LimitDispatcher) acquire(ctx context.Context) (*limiter.DeviceLease, in
 	if uid == 0 {
 		return nil, 0, "", nil
 	}
-	lease, err := d.devices.Acquire(uid, credential, ip, limit)
+	lease, err := d.devices.AcquireContext(ctx, uid, credential, ip, limit)
 	return lease, uid, credential, err
 }
 
@@ -146,6 +147,18 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	if flow, ok := link.Reader.(interface{ SetSessionLink(transport.Link) }); ok {
 		flow.SetSessionLink(*link)
 	}
+	if lease != nil && d.devices.HandoffEnabled() {
+		if native, ok := link.Reader.(routing.UplinkPolicyReceiver); ok {
+			link.Reader = &activityNativeReader{UplinkPolicyReceiver: native, lease: lease}
+		} else if _, isPipe := link.Reader.(*pipe.Reader); !isPipe {
+			reader := &activityReader{Reader: link.Reader, lease: lease}
+			if pipe, ok := link.Reader.(forcedErrorReader); ok {
+				link.Reader = &activityPipeReader{activityReader: reader, forcedErrorReader: pipe}
+			} else {
+				link.Reader = reader
+			}
+		}
+	}
 	err = d.innerDisp.DispatchLink(ctx, dest, link)
 	if err != nil && tracked != nil {
 		tracked.terminate()
@@ -157,7 +170,7 @@ func (d *LimitDispatcher) trackLink(link *transport.Link, uid int, credential st
 	tracked.bind(link)
 	link.Writer = &closeTrackingWriter{
 		Writer: link.Writer, dispatcher: d, userID: uid, credential: credential,
-		lease: tracked.lease, tracked: tracked, onClose: onClose, terminate: tracked.terminate,
+		lease: tracked.lease, uplink: !tracked.direct, tracked: tracked, onClose: onClose, terminate: tracked.terminate,
 	}
 }
 
@@ -294,12 +307,17 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 		}
 		return errors.New("XUDP session user mismatch")
 	}
-	if err := writer.lease.Rebind(credential, ip, limit); err != nil {
+	if err := writer.lease.RebindContext(ctx, credential, ip, limit); err != nil {
 		if errors.Is(err, limiter.ErrConnectionClosed) {
 			// The session already ended (kick, close or expiry) while Xray-core
 			// still caches it. Dispatching anew goes through admission again
 			// and, unlike a hard error here, keeps the client's Mux alive.
 			return routing.ErrSessionNotOwned
+		}
+		if errors.Is(err, limiter.ErrDeviceHandoff) {
+			// The pinned core preserves the current cached flow on a takeover
+			// rejection. Keep the old binding while the new source retries.
+			return errors.Join(routing.ErrForeignSession, err)
 		}
 		return fmt.Errorf("XUDP admission: %w", err)
 	}
@@ -344,10 +362,88 @@ type closeTrackingWriter struct {
 	userID     int
 	credential string
 	lease      *limiter.DeviceLease
+	uplink     bool
 	tracked    *trackedSession
 	onClose    func()
 	terminate  func()
 	closed     atomic.Bool
+}
+
+func (w *closeTrackingWriter) WriteMultiBuffer(data buf.MultiBuffer) error {
+	active := w.uplink && w.dispatcher.devices.HandoffEnabled() && !data.IsEmpty()
+	err := w.Writer.WriteMultiBuffer(data)
+	if err == nil && active {
+		w.lease.MarkActivity()
+	}
+	return err
+}
+
+// The non-native dispatch path already wraps the reader in a
+// TimeoutWrapperReader. Preserve the pipe's interrupt and forced-error hooks.
+type activityReader struct {
+	buf.Reader
+	lease *limiter.DeviceLease
+}
+
+func (r *activityReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	data, err := r.Reader.ReadMultiBuffer()
+	if !data.IsEmpty() {
+		r.lease.MarkActivity()
+	}
+	return data, err
+}
+
+func (r *activityReader) Interrupt() { common.Interrupt(r.Reader) }
+
+type forcedErrorReader interface {
+	ReturnAnError(error)
+	Recover() error
+}
+
+type activityPipeReader struct {
+	*activityReader
+	forcedErrorReader
+}
+
+// A native Mux/XUDP reader accounts accepted uplink before delivering it to
+// an outbound. Attach to that counter so a delayed buffered read is not
+// mistaken for new client activity after a rebind.
+type activityNativeReader struct {
+	routing.UplinkPolicyReceiver
+	lease *limiter.DeviceLease
+}
+
+func (r *activityNativeReader) SetUplinkPolicy(counter stats.Counter, wait func(context.Context, int) error) {
+	r.UplinkPolicyReceiver.SetUplinkPolicy(&activityCounter{Counter: counter, lease: r.lease}, wait)
+}
+
+type activityCounter struct {
+	stats.Counter
+	lease *limiter.DeviceLease
+}
+
+func (c *activityCounter) Value() int64 {
+	if c.Counter == nil {
+		return 0
+	}
+	return c.Counter.Value()
+}
+
+func (c *activityCounter) Set(n int64) int64 {
+	if c.Counter == nil {
+		return 0
+	}
+	return c.Counter.Set(n)
+}
+
+func (c *activityCounter) Add(n int64) int64 {
+	if n > 0 {
+		c.lease.MarkActivity()
+	}
+	if c.Counter == nil {
+		return 0
+	}
+	return c.Counter.Add(n)
 }
 
 func (w *closeTrackingWriter) SetDownlinkCounter(counter stats.Counter) bool {

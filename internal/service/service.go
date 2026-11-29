@@ -134,7 +134,9 @@ type Service struct {
 	pullResults chan pullResult
 	// deviceReportDone wakes the main loop after a REST device report finishes,
 	// so any deferred WS snapshot is sent in transport order.
-	deviceReportDone chan struct{}
+	deviceReportDone  chan struct{}
+	deviceHandoff     controlplane.DeviceHandoff
+	deviceHandoffWake chan struct{}
 	// deviceSnapshotResults delivers the lightweight global-device refresh that
 	// follows each successful REST device report back to the main goroutine.
 	deviceSnapshotResults chan deviceSnapshotResult
@@ -294,6 +296,7 @@ func newService(cfg *config.Config, cp controlplane.ControlPlane) *Service {
 		wsStatusCh:            make(chan controlplane.StatusChange, 4),
 		pullResults:           make(chan pullResult, 1),
 		deviceReportDone:      make(chan struct{}, 1),
+		deviceHandoffWake:     make(chan struct{}, 1),
 		deviceSnapshotResults: make(chan deviceSnapshotResult, 1),
 		wsReconcileInterval:   defaultWSReconcileInterval,
 		deviceBackoff:         deviceBackoffForInterval(cfg.Node.DeviceReportInterval),
@@ -315,6 +318,10 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("initial setup: %w", err)
 	}
 	defer func() { s.kernel.Stop() }()
+	if s.deviceHandoff != nil {
+		go s.reviewDeviceHandoffs(ctx)
+		s.wakeDeviceHandoff()
+	}
 	if syncer, ok := s.source.(controlplane.DeviceBanSync); ok {
 		banCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -431,6 +438,9 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	}
 	if bootstrap.DeviceSequenceBase > 0 {
 		s.deviceSequence.Store(bootstrap.DeviceSequenceBase)
+	}
+	if cp, ok := s.source.(controlplane.DeviceHandoff); ok && bootstrap.DeviceHandoff {
+		s.setDeviceHandoff(cp)
 	}
 	if bootstrap.DeviceUsers != nil {
 		s.applyGlobalDevices(bootstrap.DeviceUsers)
@@ -589,8 +599,8 @@ func (s *Service) applyMachineMailboxState(ctx context.Context, state controlpla
 		// stopped. Try the active config with the newly staged list.
 		s.ensureRunning()
 	}
-	if state.HasDevices || len(state.DeviceBans) > 0 {
-		s.handleWSEvent(ctx, controlplane.Event{Type: controlplane.EventSyncDevices, DeviceUsers: state.DeviceUsers, DeviceBans: state.DeviceBans})
+	if state.HasDevices || len(state.DeviceBans) > 0 || state.DeviceReview {
+		s.handleWSEvent(ctx, controlplane.Event{Type: controlplane.EventSyncDevices, DeviceUsers: state.DeviceUsers, DeviceBans: state.DeviceBans, DeviceReview: state.DeviceReview})
 	}
 	if state.NeedsReconcile {
 		s.requestWSResync(ctx, "machine_mailbox_reconcile")
@@ -778,6 +788,9 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 		s.applyUserDelta(ctx, event.DeltaAction, event.DeltaUsers)
 
 	case controlplane.EventSyncDevices:
+		if event.DeviceReview {
+			s.wakeDeviceHandoff()
+		}
 		s.devices.ApplyDeviceBans(event.DeviceBans)
 		// Sync global device state
 		if event.DeviceUsers != nil {
@@ -1388,8 +1401,16 @@ func (s *Service) pushAliveReportAsync(fullSnapshot bool) bool {
 		return false
 	}
 
+	sequence := s.nextDeviceSequence()
 	var aliveIPs map[int][]string
-	if fullSnapshot {
+	if s.deviceHandoff != nil {
+		live, _ := s.devices.Snapshot()
+		if fullSnapshot {
+			aliveIPs = tracker.CopyAliveIPs(live)
+		} else {
+			aliveIPs = s.tracker.FlushDeviceSnapshot(live)
+		}
+	} else if fullSnapshot {
 		aliveIPs = s.tracker.SnapshotAliveIPs()
 	} else {
 		aliveIPs = s.tracker.FlushAliveIPs()
@@ -1398,7 +1419,6 @@ func (s *Service) pushAliveReportAsync(fullSnapshot bool) bool {
 		s.devicePushActive.Store(false)
 		return false
 	}
-	sequence := s.nextDeviceSequence()
 	wsDeviceRevision := s.wsDeviceRevision
 
 	go func() {
@@ -1672,8 +1692,14 @@ func (s *Service) sendDeviceBatch() {
 
 	// Full snapshot every tick. The panel diffs and refreshes the 300s TTL;
 	// a lost report is superseded by the next tick.
-	devices := s.tracker.SnapshotAliveIPs()
 	sequence := s.nextDeviceSequence()
+	var devices map[int][]string
+	if s.deviceHandoff != nil {
+		live, _ := s.devices.Snapshot()
+		devices = tracker.CopyAliveIPs(live)
+	} else {
+		devices = s.tracker.SnapshotAliveIPs()
+	}
 	if !s.sink.ReportDevices(s.wsClient, devices, sequence) {
 		nlog.Core().Warn("device snapshot not sent, next tick resends", "users", len(devices))
 		return

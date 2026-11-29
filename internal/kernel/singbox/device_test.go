@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -86,5 +87,38 @@ func TestSingBoxRestartKeepsDrainingConnsAndSnapshots(t *testing.T) {
 	}
 	if old.ActiveCount() != 0 {
 		t.Fatal("breach did not kick the draining connection")
+	}
+}
+
+func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
+	tracker := NewConnTracker(nil)
+	tracker.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	tracker.SetUserMap(map[string]int{"user-1": 1})
+	tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
+	raw, peer := net.Pipe()
+	defer peer.Close()
+	tcp := tracker.RoutedConnection(context.Background(), raw, testInboundContext("user-1", "192.0.2.1"), nil, nil).(*trackedConn)
+	defer tcp.Close()
+	udp := tracker.RoutedPacketConnection(context.Background(),
+		&devicePacketConn{closed: make(chan struct{})}, testInboundContext("user-1", "192.0.2.1"), nil, nil).(*trackedPacketConn)
+	defer udp.Close()
+
+	_, tcpDown := tcp.UnwrapWriter()
+	tcpDown[0](1)
+	if _, active := tracker.devices.ObserveUser(1, time.Second); len(active) != 0 {
+		t.Fatalf("downlink was counted as client activity: %v", active)
+	}
+
+	_, tcpUp := tcp.UnwrapReader()
+	tcpUp[0](1)
+	if _, active := tracker.devices.ObserveUser(1, time.Second); !slices.Equal(active, []string{"192.0.2.1"}) {
+		t.Fatalf("TCP client activity was missed: %v", active)
+	}
+	tcp.Close()
+
+	_, udpUp := udp.UnwrapPacketReader()
+	udpUp[0](1)
+	if _, active := tracker.devices.ObserveUser(1, time.Second); !slices.Equal(active, []string{"192.0.2.1"}) {
+		t.Fatalf("UDP client activity was missed: %v", active)
 	}
 }

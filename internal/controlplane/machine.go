@@ -66,6 +66,7 @@ func (p *MachinePanelControlPlane) Initial(
 		bootstrap.PushInterval = hs.Settings.PushInterval
 		bootstrap.PullInterval = hs.Settings.PullInterval
 		bootstrap.DeviceSequenceBase = hs.DeviceSequenceBase
+		bootstrap.DeviceHandoff = hs.DeviceHandoff
 	}
 
 	configSnapshot, err := p.client.GetConfig()
@@ -113,6 +114,14 @@ func (p *MachinePanelControlPlane) FetchDevices(ctx context.Context) (map[int][]
 	default:
 	}
 	return p.client.GetDevices()
+}
+
+func (p *MachinePanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {
+	return p.client.AdmitDevice(ctx, userID, ip, local)
+}
+
+func (p *MachinePanelControlPlane) CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
+	return p.client.CheckDevices(ctx, answers)
 }
 
 func (p *MachinePanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error) {

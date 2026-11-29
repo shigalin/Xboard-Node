@@ -200,6 +200,10 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	u1 := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
 	u2 := model.UserSpec{ID: 2, UUID: "22222222-2222-4222-8222-222222222222"}
 	ld, baseCtx := liveTestDispatcher(t)
+	ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		t.Error("same-node Mux session unexpectedly requested a panel handoff")
+		return nil
+	})
 	ld.UpdateLimits(
 		map[string]int{userEmail(u1.ID): u1.ID, userEmail(u2.ID): u2.ID},
 		map[string]int{userEmail(u1.ID): 1, userEmail(u2.ID): 1},
@@ -266,6 +270,11 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	n, firstNATAddr, err := pc.ReadFrom(recvBuf)
 	if err != nil || string(recvBuf[:n]) != "ping1" {
 		t.Fatalf("backend read 1 = %q, %v", recvBuf[:n], err)
+	}
+
+	_, active := ld.devices.ObserveUser(u1.ID, time.Second)
+	if len(active) != 1 || active[0] != "1.1.1.1" {
+		t.Fatalf("native XUDP uplink did not confirm source IP: %v", active)
 	}
 
 	// Detach u1's outer Mux carrier while keeping u1's XUDP flow cached, then buffer a reply.

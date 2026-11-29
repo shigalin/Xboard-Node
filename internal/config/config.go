@@ -12,11 +12,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/nlog"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
+
+const DefaultDeviceBanDuration = 5 * time.Minute
 
 type Config struct {
 	InstanceID string        `yaml:"-"`
@@ -134,8 +137,8 @@ type KernelConfig struct {
 	GeoDataDir string `yaml:"geo_data_dir"`
 
 	// DeviceLimitCooldown is the local punishment window in seconds. Panels
-	// with global device bans use a shared 180-second window.
-	//   0  → use the default (180)
+	// with global device bans use a shared 300-second window.
+	//   0  → use the default (300)
 	// Maximum 86400 (one day); larger values are rejected at load.
 	// Shared by the sing-box and xray kernels.
 	DeviceLimitCooldown int `yaml:"device_limit_cooldown"`

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
 type EventType string
@@ -20,12 +21,13 @@ type Event struct {
 	Config *model.NodeSpec
 	// ConfigErr is set on a config event whose config does not validate for
 	// the selected kernel. Config is nil; the node keeps its active config.
-	ConfigErr   error
-	Users       []model.UserSpec
-	DeltaAction string
-	DeltaUsers  []model.UserSpec
-	DeviceUsers map[int][]string
-	DeviceBans  map[int]int64 // user ID -> Unix milliseconds
+	ConfigErr    error
+	Users        []model.UserSpec
+	DeltaAction  string
+	DeltaUsers   []model.UserSpec
+	DeviceUsers  map[int][]string
+	DeviceReview bool
+	DeviceBans   map[int]int64 // user ID -> Unix milliseconds
 }
 
 type StatusChange struct {
@@ -42,6 +44,7 @@ type Bootstrap struct {
 	PushInterval       int
 	PullInterval       int
 	DeviceSequenceBase int64
+	DeviceHandoff      bool
 	Push               PushClient
 	Config             *model.NodeSpec
 	Users              []model.UserSpec
@@ -103,6 +106,11 @@ type DeviceSnapshotSource interface {
 // panel has already cached behind an ETag. Called only between polls.
 type UserRefetcher interface {
 	ForgetUserETag()
+}
+
+type DeviceHandoff interface {
+	AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error)
+	CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error)
 }
 
 type DeviceBanSync interface {

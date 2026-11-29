@@ -199,10 +199,19 @@ func (t *Tracker) FlushAliveIPs() map[int][]string {
 
 	// Load under mu: Process publishes the snapshot while holding mu, so this
 	// cannot observe a stale snapshot after a concurrent Process completes.
-	s := t.live.Load()
+	return t.flushDeviceSnapshotLocked(t.live.Load().aliveIPs)
+}
 
-	// Calculate hash of current aliveIPs
-	currentHash := calcAliveIPsHash(s.aliveIPs)
+// FlushDeviceSnapshot diffs a live device-manager snapshot against the same
+// REST cursor used by FlushAliveIPs.
+func (t *Tracker) FlushDeviceSnapshot(aliveIPs map[int]map[string]bool) map[int][]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.flushDeviceSnapshotLocked(aliveIPs)
+}
+
+func (t *Tracker) flushDeviceSnapshotLocked(aliveIPs map[int]map[string]bool) map[int][]string {
+	currentHash := calcAliveIPsHash(aliveIPs)
 
 	// If no changes, return nil to avoid duplicate reporting
 	if !t.forceAliveReport && currentHash == t.lastAliveIPsHash &&
@@ -216,14 +225,7 @@ func (t *Tracker) FlushAliveIPs() map[int][]string {
 
 	// Build a fresh snapshot: callers hand it to async senders, so returning
 	// a shared buffer would race with the next flush.
-	out := make(map[int][]string, len(s.aliveIPs))
-	for uid, ips := range s.aliveIPs {
-		list := make([]string, 0, len(ips))
-		for ip := range ips {
-			list = append(list, ip)
-		}
-		out[uid] = list
-	}
+	out := CopyAliveIPs(aliveIPs)
 
 	// Tombstones for users that dropped out of the snapshot entirely.
 	for uid := range t.lastAliveUsers {
@@ -233,8 +235,8 @@ func (t *Tracker) FlushAliveIPs() map[int][]string {
 	}
 
 	// Record the real (non-tombstone) users of this flush.
-	t.lastAliveUsers = make(map[int]struct{}, len(s.aliveIPs))
-	for uid := range s.aliveIPs {
+	t.lastAliveUsers = make(map[int]struct{}, len(aliveIPs))
+	for uid := range aliveIPs {
 		t.lastAliveUsers[uid] = struct{}{}
 	}
 
@@ -244,9 +246,12 @@ func (t *Tracker) FlushAliveIPs() map[int][]string {
 // SnapshotAliveIPs returns the current alive IPs without moving the REST flush
 // cursor. WS reports this every tick; the panel diffs, so no tombstones.
 func (t *Tracker) SnapshotAliveIPs() map[int][]string {
-	s := t.live.Load()
-	out := make(map[int][]string, len(s.aliveIPs))
-	for uid, ips := range s.aliveIPs {
+	return CopyAliveIPs(t.live.Load().aliveIPs)
+}
+
+func CopyAliveIPs(aliveIPs map[int]map[string]bool) map[int][]string {
+	out := make(map[int][]string, len(aliveIPs))
+	for uid, ips := range aliveIPs {
 		list := make([]string, 0, len(ips))
 		for ip := range ips {
 			list = append(list, ip)

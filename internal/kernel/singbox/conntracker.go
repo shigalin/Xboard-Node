@@ -65,7 +65,7 @@ func (t *ConnTracker) UpdateGlobalDevices(users map[int][]string) {
 }
 func (t *ConnTracker) ClearGlobalDevices() { t.devices.ClearGlobalDevices() }
 
-func (t *ConnTracker) admit(inbound, uuid, ip string) (*userStats, *limiter.DeviceLease, bool) {
+func (t *ConnTracker) admit(ctx context.Context, inbound, uuid, ip string) (*userStats, *limiter.DeviceLease, bool) {
 	t.usersMu.RLock()
 	uid, known := t.uuidMap[uuid]
 	us := t.users[uid]
@@ -80,7 +80,7 @@ func (t *ConnTracker) admit(inbound, uuid, ip string) (*userStats, *limiter.Devi
 	if fn := t.deviceLimitFunc.Load(); fn != nil && *fn != nil {
 		limit, _ = (*fn)(uuid)
 	}
-	lease, err := t.devices.Acquire(uid, uuid, ip, limit)
+	lease, err := t.devices.AcquireContext(ctx, uid, uuid, ip, limit)
 	if err != nil {
 		nlog.Core().Debug("singbox: device admission rejected", "userID", uid)
 		return us, nil, false
@@ -89,7 +89,7 @@ func (t *ConnTracker) admit(inbound, uuid, ip string) (*userStats, *limiter.Devi
 }
 
 func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	us, lease, ok := t.admit(metadata.Inbound, metadata.User, metadata.Source.Addr.String())
+	us, lease, ok := t.admit(ctx, metadata.Inbound, metadata.User, metadata.Source.Addr.String())
 	if !ok {
 		conn.Close()
 		return conn
@@ -108,7 +108,7 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 }
 
 func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	us, lease, ok := t.admit(metadata.Inbound, metadata.User, metadata.Source.Addr.String())
+	us, lease, ok := t.admit(ctx, metadata.Inbound, metadata.User, metadata.Source.Addr.String())
 	if !ok {
 		conn.Close()
 		return conn
@@ -259,6 +259,7 @@ func (c *trackedConn) Read(b []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(b)
 	if n > 0 {
+		c.lease.MarkActivity()
 		if c.us != nil {
 			c.us.upload.Add(int64(n)) // 从入站读取 = 用户上传
 		}
@@ -326,11 +327,17 @@ func (c *trackedConn) Close() error {
 // makeCountFunc builds a CountFunc for zero-copy byte counting via sing's
 // ReadCounter/WriteCounter unwrap interfaces.
 func (c *trackedConn) makeCountFunc(counter *atomic.Int64) N.CountFunc {
+	count := func(n int64) {
+		counter.Add(n)
+		if n > 0 && c.us != nil && counter == &c.us.upload {
+			c.lease.MarkActivity()
+		}
+	}
 	if c.limiter == nil {
-		return func(n int64) { counter.Add(n) }
+		return count
 	}
 	return func(n int64) {
-		counter.Add(n)
+		count(n)
 		// Non-blocking rate limiting with context cancellation
 		if !c.limiter.AllowN(time.Now(), int(n)) {
 			resv := c.limiter.ReserveN(time.Now(), int(n))
@@ -382,6 +389,9 @@ func (c *trackedPacketConn) ReadPacket(buffer *buf.Buffer) (singM.Socksaddr, err
 	dest, err := c.PacketConn.ReadPacket(buffer)
 	if err == nil {
 		n := int64(buffer.Len())
+		if n > 0 {
+			c.lease.MarkActivity()
+		}
 		if c.us != nil {
 			c.us.upload.Add(n) // 从入站读取 = 用户上传
 		}
@@ -445,11 +455,17 @@ func (c *trackedPacketConn) Close() error {
 }
 
 func (c *trackedPacketConn) makeCountFunc(counter *atomic.Int64) N.CountFunc {
+	count := func(n int64) {
+		counter.Add(n)
+		if n > 0 && c.us != nil && counter == &c.us.upload {
+			c.lease.MarkActivity()
+		}
+	}
 	if c.limiter == nil {
-		return func(n int64) { counter.Add(n) }
+		return count
 	}
 	return func(n int64) {
-		counter.Add(n)
+		count(n)
 		// Non-blocking rate limiting with context cancellation
 		if !c.limiter.AllowN(time.Now(), int(n)) {
 			resv := c.limiter.ReserveN(time.Now(), int(n))

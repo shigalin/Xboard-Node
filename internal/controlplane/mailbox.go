@@ -17,6 +17,7 @@ type MailboxState struct {
 	Users          []model.UserSpec
 	DeviceUsers    map[int][]string
 	DeviceBans     map[int]int64
+	DeviceReview   bool
 	HasConfig      bool
 	HasUsers       bool
 	HasDevices     bool
@@ -35,6 +36,7 @@ type NodeMailbox struct {
 	userDeltas     map[int]mailboxUserDelta
 	deviceUsers    map[int][]string
 	deviceBans     map[int]int64
+	deviceReview   bool
 	dirtyConfig    bool
 	dirtyDevices   bool
 	needsReconcile bool
@@ -83,6 +85,10 @@ func (m *NodeMailbox) Apply(event Event) {
 			changed = true
 		}
 	case EventSyncDevices:
+		if event.DeviceReview {
+			m.deviceReview = true
+			changed = true
+		}
 		if event.DeviceUsers != nil {
 			m.deviceUsers = cloneDeviceUsers(event.DeviceUsers)
 			m.dirtyDevices = true
@@ -163,6 +169,7 @@ func (m *NodeMailbox) DrainIfReady(users []model.UserSpec) MailboxState {
 		m.dirtyDevices = false
 	}
 	state.DeviceBans, m.deviceBans = m.deviceBans, nil
+	state.DeviceReview, m.deviceReview = m.deviceReview, false
 	m.needsReconcile = false
 	return state
 }

@@ -103,9 +103,9 @@ func TestDeviceBanReporterSendsLocalBreachImmediately(t *testing.T) {
 	}
 	select {
 	case deadline := <-sent:
-		if deadline < start.Add(180*time.Second).UnixMilli() ||
-			deadline > time.Now().Add(180*time.Second).UnixMilli() {
-			t.Fatalf("reported deadline %d is outside the expected 180-second window", deadline)
+		if deadline < start.Add(300*time.Second).UnixMilli() ||
+			deadline > time.Now().Add(300*time.Second).UnixMilli() {
+			t.Fatalf("reported deadline %d is outside the expected 300-second window", deadline)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("device ban was not reported immediately")

@@ -591,3 +591,43 @@ func TestStringOrArrayDecodeHook_String(t *testing.T) {
 		t.Errorf("got %q, want %q", cfg.PaddingScheme, want)
 	}
 }
+
+func TestDeviceBanDeadlineNegotiatesLegacyAndFiveMinutePanels(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		t.Run(fmt.Sprint(supported), func(t *testing.T) {
+			const deadline = int64(1800000300000)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/server/handshake":
+					_ = json.NewEncoder(w).Encode(map[string]bool{"device_handoff_v1": supported})
+				case "/api/v2/server/device-bans":
+					var body struct {
+						Bans     map[int]int64 `json:"device_bans"`
+						Duration int64         `json:"device_ban_duration_ms"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					want := int64(300000)
+					if !supported {
+						want = 180000
+					}
+					if body.Duration != want || body.Bans[42] != deadline-300000+want {
+						t.Errorf("bad ban wire duration %d or deadline %d", body.Duration, body.Bans[42])
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"device_bans": body.Bans})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client := NewClient(config.PanelConfig{URL: server.URL, NodeID: 1})
+			if _, err := client.HandshakeWithDeviceSequence(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.SyncDeviceBans(context.Background(), map[int]int64{42: deadline}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

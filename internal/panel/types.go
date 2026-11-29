@@ -29,6 +29,7 @@ type HandshakeResponse struct {
 	WebSocket          WSConfig `json:"websocket"`
 	Settings           Settings `json:"settings"`
 	DeviceSequenceBase int64    `json:"device_sequence_base,omitempty"`
+	DeviceHandoff      bool     `json:"device_handoff_v1"`
 }
 
 func (h *HandshakeResponse) UnmarshalJSON(data []byte) error {

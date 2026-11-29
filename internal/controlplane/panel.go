@@ -47,6 +47,7 @@ func (p *PanelControlPlane) Initial(ctx context.Context, metricsFn func() map[st
 		PushInterval:       hs.Settings.PushInterval,
 		PullInterval:       hs.Settings.PullInterval,
 		DeviceSequenceBase: hs.DeviceSequenceBase,
+		DeviceHandoff:      hs.DeviceHandoff,
 	}
 	if hs.WebSocket.Enabled && hs.WebSocket.WSURL != "" {
 		bootstrap.Push = p.newPushClient(metricsFn, events, statuses, hs.WebSocket.WSURL)
@@ -128,6 +129,14 @@ func (p *PanelControlPlane) FetchDevices(ctx context.Context) (map[int][]string,
 	return p.client.GetDevices()
 }
 
+func (p *PanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {
+	return p.client.AdmitDevice(ctx, userID, ip, local)
+}
+
+func (p *PanelControlPlane) CheckDevices(ctx context.Context, answers []panel.DeviceHandoffAnswer) ([]panel.DeviceHandoffCheck, error) {
+	return p.client.CheckDevices(ctx, answers)
+}
+
 func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map[int]int64, error) {
 	return p.client.SyncDeviceBans(ctx, reports)
 }
@@ -205,7 +214,7 @@ func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{
 }
 
 func TranslateWSEvent(event panel.WSEvent, kcfg config.KernelConfig) (Event, error) {
-	translated := Event{Type: EventType(event.Type), DeltaAction: event.DeltaAction, DeviceUsers: event.DeviceUsers, DeviceBans: event.DeviceBans}
+	translated := Event{Type: EventType(event.Type), DeltaAction: event.DeltaAction, DeviceUsers: event.DeviceUsers, DeviceBans: event.DeviceBans, DeviceReview: event.DeviceReview}
 	if event.Config != nil {
 		var err error
 		translated.Config, _, err = resolveConfig(event.Config, kcfg)

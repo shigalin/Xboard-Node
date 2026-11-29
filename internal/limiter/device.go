@@ -1,18 +1,28 @@
 package limiter
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 )
 
-const DefaultDeviceLimitCooldown = 180 * time.Second
+const DefaultDeviceLimitCooldown = config.DefaultDeviceBanDuration
 const globalDeviceTTL = 300 * time.Second
+
+var ErrDeviceHandoff = errors.New("cross-node device handoff not authorized")
+
+var deviceActivityStart = time.Now()
 
 var ErrDeviceLimit = errors.New("device limit exceeded")
 var ErrConnectionClosed = errors.New("connection already closed")
@@ -23,21 +33,43 @@ type deviceUser struct {
 	conns    map[string]*DeviceLease
 	banUntil time.Time
 	panelBan bool
+	// Open IPs the panel approved, with the IPs it listed at that time. A later
+	// one can be a newer device, which takes precedence, so the IP must ask
+	// again. A device can hold an IPv4 and an IPv6 address.
+	approved map[string]map[string]bool
+}
+
+type handoffKey struct {
+	userID    int
+	ip, local string
+}
+
+// handoffCall is one panel request shared by every connection that needs the
+// same answer. Its context ends when the last of them stops waiting.
+type handoffCall struct {
+	done    chan struct{}
+	err     error // set before done is closed
+	known   map[string]bool
+	waiters int
+	cancel  context.CancelFunc
 }
 
 // deviceState is the admission state shared by every scope of a manager.
 type deviceState struct {
-	mu           sync.Mutex
-	users        map[int]*deviceUser
-	conns        map[string]*DeviceLease
-	global       map[int]map[string]bool
-	globalUpdate time.Time
-	cooldown     time.Duration
-	identities   map[int]string // nil until the first successful user update
-	nextID       uint64
-	now          func() time.Time
-	pendingBans  map[int]int64 // nil when using local-only cooldown
-	banNotify    chan struct{}
+	mu             sync.Mutex
+	users          map[int]*deviceUser
+	conns          map[string]*DeviceLease
+	global         map[int]map[string]bool
+	globalUpdate   time.Time
+	cooldown       time.Duration
+	identities     map[int]string // nil until the first successful user update
+	nextID         uint64
+	now            func() time.Time
+	pendingBans    map[int]int64 // nil when using local-only cooldown
+	banNotify      chan struct{}
+	handoff        func(context.Context, int, string, []string) error
+	handoffCalls   map[handoffKey]*handoffCall
+	recordActivity atomic.Bool
 }
 
 // DeviceManager owns online IP admission and connection lifetimes for one node.
@@ -57,7 +89,7 @@ func NewDeviceManager(cooldown time.Duration) *DeviceManager {
 		deviceState: &deviceState{
 			users: make(map[int]*deviceUser), conns: make(map[string]*DeviceLease),
 			global: make(map[int]map[string]bool), cooldown: cooldown, now: time.Now,
-			banNotify: make(chan struct{}, 1),
+			banNotify: make(chan struct{}, 1), handoffCalls: make(map[handoffKey]*handoffCall),
 		},
 		scoped: make(map[string]*DeviceLease),
 	}
@@ -125,43 +157,162 @@ func CountDevices(ips map[string]bool) int {
 	return s.count()
 }
 
-// Acquire checks and reserves a slot atomically, including for UDP. Bind must
-// attach the transport closer afterwards. A kick between Acquire and Bind
-// revokes the reservation, and Bind immediately closes the late transport.
-func (m *DeviceManager) Acquire(userID int, uuid, ip string, limit int) (*DeviceLease, error) {
-	ip = deviceIP(ip)
+// SetDeviceHandoff installs a panel-backed resolver for cross-node conflicts.
+func (m *DeviceManager) SetDeviceHandoff(resolve func(context.Context, int, string, []string) error) {
 	m.mu.Lock()
-	if !m.identityAllowedLocked(userID, uuid) {
-		m.mu.Unlock()
-		return nil, ErrUserRevoked
-	}
-	u := m.users[userID]
-	if u == nil {
-		u = &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
-		m.users[userID] = u
-	}
-	closers, kicked, err := m.checkLocked(u, userID, ip, limit)
-	if err != nil {
-		m.mu.Unlock()
-		if kicked {
-			logDeviceKick(userID, ip, limit)
-		}
-		closeDevices(closers)
-		return nil, err
-	}
-	m.nextID++
-	l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, id: strconv.FormatUint(m.nextID, 36)}
-	u.ips[ip]++
-	u.conns[l.id] = l
-	m.conns[l.id] = l
-	m.scoped[l.id] = l
+	m.handoff = resolve
+	m.recordActivity.Store(resolve != nil)
 	m.mu.Unlock()
-	return l, nil
 }
 
-// checkLocked punishes a new session that exceeds the shared IP-set policy.
-// kicked reports a fresh breach, as opposed to a refusal during cooldown.
-func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int) (closers []func(), kicked bool, err error) {
+func (m *DeviceManager) HandoffEnabled() bool {
+	return m.recordActivity.Load()
+}
+
+// Acquire checks and reserves a slot atomically, including for UDP. Bind must
+// attach the transport closer afterwards.
+func (m *DeviceManager) Acquire(userID int, uuid, ip string, limit int) (*DeviceLease, error) {
+	return m.AcquireContext(context.Background(), userID, uuid, ip, limit)
+}
+
+func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip string, limit int) (*DeviceLease, error) {
+	ip = deviceIP(ip)
+	var approved *handoffCall
+	for {
+		m.mu.Lock()
+		if !m.identityAllowedLocked(userID, uuid) {
+			m.mu.Unlock()
+			return nil, ErrUserRevoked
+		}
+		u := m.users[userID]
+		if u == nil {
+			u = &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
+			m.users[userID] = u
+		}
+		closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved != nil)
+		if err != nil {
+			if err == ErrDeviceHandoff {
+				call := m.joinHandoffLocked(ctx, userID, ip, localIPs(u, ""))
+				m.mu.Unlock()
+				if err := m.waitHandoff(ctx, call); err != nil {
+					return nil, errors.Join(ErrDeviceHandoff, err)
+				}
+				approved = call
+				continue
+			}
+			m.mu.Unlock()
+			if kicked {
+				logDeviceKick(userID, ip, limit)
+			}
+			closeDevices(closers)
+			return nil, err
+		}
+		if approved != nil {
+			m.approveLocked(u, userID, ip, approved)
+		}
+		m.nextID++
+		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, id: strconv.FormatUint(m.nextID, 36)}
+		u.ips[ip]++
+		u.conns[l.id] = l
+		m.conns[l.id] = l
+		m.scoped[l.id] = l
+		m.mu.Unlock()
+		return l, nil
+	}
+}
+
+// joinHandoffLocked joins the panel request in progress for this IP, or starts
+// one. Connections opened together by one device wait for a single answer.
+func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip string, local []string) *handoffCall {
+	slices.Sort(local)
+	key := handoffKey{userID: userID, ip: ip, local: strings.Join(local, ",")}
+	call := m.handoffCalls[key]
+	if call == nil {
+		// One connection closing must not fail the others waiting with it.
+		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		call = &handoffCall{done: make(chan struct{}), known: maps.Clone(m.global[userID]), cancel: cancel}
+		m.handoffCalls[key] = call
+		resolve := m.handoff
+		go func() {
+			err := resolve(shared, userID, ip, local)
+			m.mu.Lock()
+			if m.handoffCalls[key] == call {
+				delete(m.handoffCalls, key)
+			}
+			call.err = err
+			close(call.done)
+			m.mu.Unlock()
+			cancel()
+		}()
+	}
+	call.waiters++
+	return call
+}
+
+func (m *DeviceManager) waitHandoff(ctx context.Context, call *handoffCall) error {
+	select {
+	case <-call.done:
+	case <-ctx.Done():
+	}
+	m.mu.Lock()
+	call.waiters--
+	if call.waiters == 0 {
+		// Do not let a later connection join a request that is being cancelled.
+		maps.DeleteFunc(m.handoffCalls, func(_ handoffKey, c *handoffCall) bool { return c == call })
+		call.cancel()
+	}
+	m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return call.err
+}
+
+func (m *DeviceManager) approveLocked(u *deviceUser, userID int, ip string, call *handoffCall) {
+	if u.approved == nil {
+		u.approved = make(map[string]map[string]bool)
+	}
+	u.approved[ip] = make(map[string]bool, len(call.known))
+	maps.Copy(u.approved[ip], call.known)
+	m.pruneHandoffLocked(u, userID)
+}
+
+// pruneHandoffLocked forgets approved-against IPs the panel no longer lists, so
+// one that returns counts as a newer device.
+func (m *DeviceManager) pruneHandoffLocked(u *deviceUser, userID int) {
+	for _, known := range u.approved {
+		maps.DeleteFunc(known, func(ip string, _ bool) bool { return !m.global[userID][ip] })
+	}
+}
+
+// handoffCurrentLocked reports whether the panel's approval of ip still covers
+// every IP the panel lists for the user.
+func (m *DeviceManager) handoffCurrentLocked(u *deviceUser, userID int, ip string) bool {
+	known := u.approved[ip]
+	if known == nil {
+		return false
+	}
+	for existing := range m.global[userID] {
+		if u.ips[existing] == 0 && !known[existing] {
+			return false
+		}
+	}
+	return true
+}
+
+func localIPs(u *deviceUser, removed string) []string {
+	ips := make([]string, 0, len(u.ips))
+	for ip, count := range u.ips {
+		if ip != removed || count > 1 {
+			ips = append(ips, ip)
+		}
+	}
+	return ips
+}
+
+// checkLocked applies local limits first. A panel conflict can be resolved
+// without keeping the manager locked through network I/O.
+func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int, removed string, approved bool) (closers []func(), kicked bool, err error) {
 	now := m.now()
 	if now.Before(u.banUntil) && (limit > 0 || m.pendingBans != nil) {
 		return nil, false, ErrDeviceLimit
@@ -169,8 +320,30 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 	if limit <= 0 {
 		return nil, false, nil
 	}
-	if m.hasRoomLocked(u, uid, ip, limit, now) {
+	var local deviceSet
+	for existing, count := range u.ips {
+		if existing != removed || count > 1 {
+			local.add(existing)
+		}
+	}
+	local.add(ip)
+	if local.count() > limit {
+		return m.banLocked(uid, u, now), true, ErrDeviceLimit
+	}
+	if approved || m.globalUpdate.IsZero() || now.Sub(m.globalUpdate) > globalDeviceTTL {
 		return nil, false, nil
+	}
+	for existing := range m.global[uid] {
+		local.add(existing)
+	}
+	if local.count() <= limit {
+		return nil, false, nil
+	}
+	if m.handoff != nil {
+		if m.handoffCurrentLocked(u, uid, ip) {
+			return nil, false, nil
+		}
+		return nil, false, ErrDeviceHandoff
 	}
 	return m.banLocked(uid, u, now), true, ErrDeviceLimit
 }
@@ -262,24 +435,6 @@ func logDeviceKick(uid int, ip string, limit int) {
 		"userID", uid, "ip", ip, "limit", limit)
 }
 
-func (m *DeviceManager) hasRoomLocked(u *deviceUser, uid int, ip string, limit int, now time.Time) bool {
-	global := m.global[uid]
-	if m.globalUpdate.IsZero() || now.Sub(m.globalUpdate) > globalDeviceTTL {
-		global = nil
-	}
-	// The union never counts fewer devices than either side, so an already
-	// over-limit local or panel set is refused even for a known IP.
-	var s deviceSet
-	for ip := range u.ips {
-		s.add(ip)
-	}
-	for ip := range global {
-		s.add(ip)
-	}
-	s.add(ip)
-	return s.count() <= limit
-}
-
 // UpdateGlobalDevices installs a panel snapshot. It lives in the state shared by
 // every scope, so a kernel restart keeps it with its original freshness.
 func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
@@ -299,6 +454,9 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 		}
 	}
 	m.global, m.globalUpdate = global, now
+	for uid, u := range m.users {
+		m.pruneHandoffLocked(u, uid)
+	}
 	m.mu.Unlock()
 }
 
@@ -441,6 +599,7 @@ func (m *DeviceManager) releaseLocked(l *DeviceLease) func() {
 	u.ips[l.ip]--
 	if u.ips[l.ip] == 0 {
 		delete(u.ips, l.ip)
+		delete(u.approved, l.ip)
 	}
 	return l.closer
 }
@@ -458,13 +617,14 @@ func closeDevices(closers []func()) {
 }
 
 type DeviceLease struct {
-	manager *DeviceManager
-	userID  int
-	uuid    string
-	ip      string
-	id      string
-	closed  bool
-	closer  func()
+	manager  *DeviceManager
+	userID   int
+	uuid     string
+	ip       string
+	id       string
+	closed   bool
+	closer   func()
+	activity atomic.Int64
 }
 
 func (l *DeviceLease) ID() string { return l.id }
@@ -489,48 +649,91 @@ func (l *DeviceLease) Release() {
 	m.mu.Unlock()
 }
 
-// Rebind rechecks an existing XUDP session against the current user's policy.
-// Moving a session releases its old IP reference before reserving the new one.
+// MarkActivity records client uplink on this lease for directed device checks.
+func (l *DeviceLease) MarkActivity() {
+	if l != nil && l.manager.HandoffEnabled() {
+		l.activity.Store(time.Since(deviceActivityStart).Nanoseconds())
+	}
+}
+
+// ObserveUser reads active leases directly rather than using the reporting
+// tracker. Only actual client uplink within the requested window is evidence
+// that a live lease is still being used.
+func (m *DeviceManager) ObserveUser(userID int, window time.Duration) (ips, active []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ips, active = []string{}, []string{}
+	u := m.users[userID]
+	if u == nil {
+		return
+	}
+	ips = localIPs(u, "")
+	since := time.Since(deviceActivityStart) - window
+	seen := make(map[string]bool)
+	for _, l := range u.conns {
+		if last := l.activity.Load(); last > 0 && time.Duration(last) >= since && !seen[l.ip] {
+			seen[l.ip] = true
+			active = append(active, l.ip)
+		}
+	}
+	return
+}
+
 func (l *DeviceLease) Rebind(uuid, ip string, limit int) error {
+	return l.RebindContext(context.Background(), uuid, ip, limit)
+}
+
+// RebindContext checks the replacement IP after accounting for the lease it
+// replaces. An unsuccessful cross-node check leaves the old lease in place.
+func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit int) error {
 	m := l.manager
 	ip = deviceIP(ip)
-	m.mu.Lock()
-	if l.closed {
-		m.mu.Unlock()
-		return ErrConnectionClosed
-	}
-	if uuid != l.uuid || !m.identityAllowedLocked(l.userID, uuid) {
-		m.mu.Unlock()
-		return ErrUserRevoked
-	}
-	u := m.users[l.userID]
-	oldIP := l.ip
-	u.ips[oldIP]--
-	if u.ips[oldIP] == 0 {
-		delete(u.ips, oldIP)
-	}
-	now := m.now()
-	banned := now.Before(u.banUntil) && (limit > 0 || m.pendingBans != nil)
-	breach := limit > 0 && !banned && !m.hasRoomLocked(u, l.userID, ip, limit, now)
-	u.ips[oldIP]++
-	if banned || breach {
-		var closers []func()
-		if breach {
-			closers = m.banLocked(l.userID, u, now)
+	var approved *handoffCall
+	for {
+		m.mu.Lock()
+		if l.closed {
+			m.mu.Unlock()
+			return ErrConnectionClosed
+		}
+		if uuid != l.uuid || !m.identityAllowedLocked(l.userID, uuid) {
+			m.mu.Unlock()
+			return ErrUserRevoked
+		}
+		u := m.users[l.userID]
+		oldIP := l.ip
+		closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved != nil)
+		if err != nil {
+			if err == ErrDeviceHandoff {
+				call := m.joinHandoffLocked(ctx, l.userID, ip, localIPs(u, oldIP))
+				m.mu.Unlock()
+				if err := m.waitHandoff(ctx, call); err != nil {
+					return errors.Join(ErrDeviceHandoff, err)
+				}
+				approved = call
+				continue
+			}
+			m.mu.Unlock()
+			if kicked {
+				logDeviceKick(l.userID, ip, limit)
+			}
+			closeDevices(closers)
+			return err
+		}
+		if approved != nil {
+			m.approveLocked(u, l.userID, ip, approved)
+		}
+		// Add first: rebinding the only lease to its own IP keeps the approval.
+		u.ips[ip]++
+		u.ips[oldIP]--
+		if u.ips[oldIP] == 0 {
+			delete(u.ips, oldIP)
+			delete(u.approved, oldIP)
+		}
+		l.ip = ip
+		if oldIP != ip {
+			l.activity.Store(0)
 		}
 		m.mu.Unlock()
-		if breach {
-			logDeviceKick(l.userID, ip, limit)
-		}
-		closeDevices(closers)
-		return ErrDeviceLimit
+		return nil
 	}
-	u.ips[oldIP]--
-	if u.ips[oldIP] == 0 {
-		delete(u.ips, oldIP)
-	}
-	u.ips[ip]++
-	l.ip = ip
-	m.mu.Unlock()
-	return nil
 }

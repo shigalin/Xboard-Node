@@ -49,6 +49,7 @@ type Client struct {
 	// The first successful handshake reserves a panel-issued sequence block.
 	// Later discovery handshakes must not reserve a new block for the same process.
 	sequenceHandshakeDone atomic.Bool
+	deviceBanDuration     atomic.Int64
 }
 
 // NewClient creates a new panel API client.
@@ -96,7 +97,7 @@ func (c *Client) HandshakeWithDeviceSequence() (*HandshakeResponse, error) {
 
 func (c *Client) handshake(requestSequence bool) (*HandshakeResponse, error) {
 	reserveSequence := requestSequence && c.sequenceHandshakeDone.CompareAndSwap(false, true)
-	payload := map[string]interface{}{"device_sequence_v1": reserveSequence}
+	payload := map[string]interface{}{"device_sequence_v1": reserveSequence, "device_handoff_v1": c.nodeID > 0}
 	c.injectAuth(payload)
 	body, _ := json.Marshal(payload)
 	resp, err := c.doRequest("POST", "/api/v2/server/handshake", body, "")
@@ -122,6 +123,11 @@ func (c *Client) handshake(requestSequence bool) (*HandshakeResponse, error) {
 		}
 		return nil, fmt.Errorf("decode handshake: %w", err)
 	}
+	duration := config.DefaultDeviceBanDuration
+	if !hs.DeviceHandoff {
+		duration = 3 * time.Minute
+	}
+	c.deviceBanDuration.Store(duration.Milliseconds())
 	return &hs, nil
 }
 
@@ -359,7 +365,22 @@ func (c *Client) SyncDeviceBans(ctx context.Context, reports map[int]int64) (map
 	var body []byte
 	if len(reports) != 0 {
 		method = http.MethodPost
-		payload := map[string]interface{}{"device_bans": reports}
+		duration := c.deviceBanDuration.Load()
+		current := config.DefaultDeviceBanDuration.Milliseconds()
+		if duration == 0 {
+			duration = current
+		}
+		wireReports := reports
+		if duration < current {
+			// A legacy panel assumes reports started three minutes before
+			// their deadline. Translate the deadline while preserving that
+			// start time for retry suppression.
+			wireReports = make(map[int]int64, len(reports))
+			for id, deadline := range reports {
+				wireReports[id] = deadline - current + duration
+			}
+		}
+		payload := map[string]interface{}{"device_bans": wireReports, "device_ban_duration_ms": duration}
 		c.injectAuth(payload)
 		var err error
 		body, err = json.Marshal(payload)
