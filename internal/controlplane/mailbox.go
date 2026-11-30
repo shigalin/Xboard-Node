@@ -191,12 +191,9 @@ func cloneNodeSpec(spec *model.NodeSpec) *model.NodeSpec {
 			clone.TLSSettings[k] = v
 		}
 	}
-	if spec.Routes != nil {
-		clone.Routes = append([]model.RouteRule(nil), spec.Routes...)
-	}
-	if spec.CustomOutbounds != nil {
-		clone.CustomOutbounds = append([]model.OutboundConfig(nil), spec.CustomOutbounds...)
-	}
+	// An empty list stays one: the service compares configs by their JSON.
+	clone.Routes = slices.Clone(spec.Routes)
+	clone.CustomOutbounds = slices.Clone(spec.CustomOutbounds)
 	if spec.CustomRoutes != nil {
 		clone.CustomRoutes = make([]map[string]any, len(spec.CustomRoutes))
 		for i, route := range spec.CustomRoutes {
@@ -210,9 +207,7 @@ func cloneNodeSpec(spec *model.NodeSpec) *model.NodeSpec {
 			clone.CustomRoutes[i] = copied
 		}
 	}
-	if spec.CustomRouteRules != nil {
-		clone.CustomRouteRules = append([]model.CustomRouteRule(nil), spec.CustomRouteRules...)
-	}
+	clone.CustomRouteRules = slices.Clone(spec.CustomRouteRules)
 	if spec.CertConfig != nil {
 		certCopy := *spec.CertConfig
 		if spec.CertConfig.DNSEnv != nil {

@@ -1,9 +1,14 @@
 package controlplane
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
+	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/model"
 )
 
@@ -216,5 +221,77 @@ func TestNodeMailboxDeltaKeepsRESTRevocation(t *testing.T) {
 	state := mb.DrainIfReady([]model.UserSpec{{ID: 1}})
 	if state.NeedsReconcile || !state.HasUsers || state.Users == nil || len(state.Users) != 0 {
 		t.Fatalf("delta did not preserve the REST revocation: %+v", state)
+	}
+}
+
+// The service compares configs by their JSON, so a copy that turns an empty
+// list into none would rebuild the kernel without any change on the panel.
+func TestNodeMailboxPassesTheConfigOnUnchanged(t *testing.T) {
+	spec := func(change func(reflect.Value)) *model.NodeSpec {
+		spec := &model.NodeSpec{Protocol: "vless", CertConfig: &config.CertConfig{}, Multiplex: &model.MultiplexConfig{Brutal: &model.BrutalConfig{}}}
+		if change != nil {
+			change(reflect.ValueOf(spec).Elem())
+		}
+		return spec
+	}
+	specs := map[string]*model.NodeSpec{"nothing set": {}, "nothing in the parts": spec(nil)}
+	var add func(path string, at func(reflect.Value) reflect.Value, typ reflect.Type)
+	add = func(path string, at func(reflect.Value) reflect.Value, typ reflect.Type) {
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			name, value := path+field.Name, func(v reflect.Value) reflect.Value { return at(v).Field(i) }
+			switch field.Type.Kind() {
+			case reflect.Slice:
+				specs[name+" empty"] = spec(func(v reflect.Value) { value(v).Set(reflect.MakeSlice(field.Type, 0, 0)) })
+				specs[name+" set"] = spec(func(v reflect.Value) { value(v).Set(reflect.MakeSlice(field.Type, 2, 2)) })
+			case reflect.Map:
+				specs[name+" empty"] = spec(func(v reflect.Value) { value(v).Set(reflect.MakeMap(field.Type)) })
+				specs[name+" set"] = spec(func(v reflect.Value) {
+					entry := reflect.MakeMap(field.Type)
+					entry.SetMapIndex(reflect.ValueOf("key"), reflect.Zero(field.Type.Elem()))
+					value(v).Set(entry)
+				})
+			case reflect.Pointer:
+				add(name+".", func(v reflect.Value) reflect.Value { return value(v).Elem() }, field.Type.Elem())
+			}
+		}
+	}
+	add("", func(v reflect.Value) reflect.Value { return v }, reflect.TypeFor[model.NodeSpec]())
+	if _, ok := specs["CertConfig.DNSEnv empty"]; !ok || len(specs) < 12 {
+		t.Fatalf("fields are missing: %v", slices.Sorted(maps.Keys(specs)))
+	}
+	for name, want := range specs {
+		mailbox := NewNodeMailbox()
+		mailbox.Apply(Event{Type: EventSyncConfig, Config: want})
+		mailbox.MarkReady()
+		state := mailbox.DrainIfReady(nil)
+		before, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := json.Marshal(state.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.HasConfig || string(before) != string(after) {
+			t.Errorf("%s: %s became %s", name, before, after)
+		}
+	}
+}
+
+func TestNodeMailboxKeepsItsOwnCopyOfTheConfig(t *testing.T) {
+	spec := &model.NodeSpec{
+		Routes:           []model.RouteRule{{ID: 1}},
+		CustomOutbounds:  []model.OutboundConfig{{Tag: "a"}},
+		CustomRouteRules: make([]model.CustomRouteRule, 1),
+	}
+	want, _ := json.Marshal(spec)
+	mailbox := NewNodeMailbox()
+	mailbox.Apply(Event{Type: EventSyncConfig, Config: spec})
+	spec.Routes[0].ID, spec.CustomOutbounds[0].Tag = 2, "b"
+	spec.CustomRouteRules[0].Name = "b"
+	mailbox.MarkReady()
+	if got, _ := json.Marshal(mailbox.DrainIfReady(nil).Config); string(got) != string(want) {
+		t.Fatalf("config = %s, want %s", got, want)
 	}
 }
