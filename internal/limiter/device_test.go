@@ -427,6 +427,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 		t.Fatal("temporary rejection started a ban")
 	}
 	permitted = true
+	waitHandoffForgotten(t, manager)
 	if err := lease.Rebind("", "198.51.100.2", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -571,12 +572,14 @@ func TestDeviceHandoffApprovalDoesNotCoverNewerIPs(t *testing.T) {
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 0, true)
 	denied = errors.New("a newer device took precedence")
 	connect([]string{"198.51.100.2", "203.0.113.3"}, 1, false)
-	connect([]string{"198.51.100.2", "203.0.113.3"}, 1, false)
+	// The refusal is remembered for a moment.
+	connect([]string{"198.51.100.2", "203.0.113.3"}, 0, false)
 	// The earlier IP left in between. Its return makes it the newer device.
 	connect([]string{"198.51.100.2"}, 0, true)
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 1, false)
 	// A new approval covers the IPs known at that time.
 	denied = nil
+	waitHandoffForgotten(t, manager)
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 1, true)
 	connect([]string{"192.0.2.1", "198.51.100.2"}, 0, true)
 	if pendingBans(manager) != 0 {
@@ -728,7 +731,7 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
 	// A connection that has not yet picked up its answer.
 	manager.mu.Lock()
-	call := manager.joinHandoffLocked(context.Background(), 1, "198.51.100.2", nil)
+	call := manager.joinHandoffLocked(context.Background(), 1, "198.51.100.2", nil, 1)
 	manager.mu.Unlock()
 	<-call.done
 	mustAcquire(t, manager, 1, "198.51.100.2", 1).Release()
@@ -934,6 +937,255 @@ func TestSourcePortsAreThoseOfOpenLeases(t *testing.T) {
 	old.Release()
 	if got := manager.SourcePorts(); !slices.Equal(got, []uint16{443}) {
 		t.Fatalf("source ports after the old port drained = %v", got)
+	}
+}
+
+func TestDeviceHandoffRequestsOfOneUserAreLimited(t *testing.T) {
+	for _, limit := range []int{1, 5} {
+		for _, outcome := range []string{"refused", "cancelled", "approved"} {
+			manager := NewDeviceManager(0)
+			manager.ApplyDeviceBans(map[int]int64{})
+			conflict := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"}
+			manager.UpdateGlobalDevices(map[int][]string{1: conflict, 2: conflict})
+			calls := make(chan int, 1000)
+			answer := make(chan error)
+			manager.SetDeviceHandoff(func(ctx context.Context, uid int, _ string, _ []string) error {
+				calls <- uid
+				select {
+				case err := <-answer:
+					return err
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			results := make(chan error, 1000)
+			connect := func(uid int, ip string) {
+				_, err := manager.AcquireContext(ctx, uid, "", ip, limit)
+				results <- err
+			}
+			most := maxHandoffCalls + limit
+			for i := range most {
+				go connect(1, fmt.Sprintf("10.0.%d.%d", i/250, i%250))
+			}
+			for range most {
+				<-calls
+			}
+			// The rest is refused at once, without a request or a ban.
+			for i := range 4 * most {
+				connect(1, fmt.Sprintf("10.1.%d.%d", i/250, i%250))
+				if err := <-results; !errors.Is(err, ErrDeviceHandoff) {
+					t.Fatalf("limit %d: connection beyond the cap: %v", limit, err)
+				}
+			}
+			if len(calls) != 0 || pendingBans(manager) != 0 {
+				t.Fatalf("limit %d: %d requests beyond the cap, %d bans", limit, len(calls), pendingBans(manager))
+			}
+			// Connections like one under way wait with it, and others' are not affected.
+			go connect(1, "10.0.0.0")
+			waitHandoffWaiters(t, manager, most+1)
+			go connect(2, "10.0.0.0")
+			if uid := <-calls; uid != 2 {
+				t.Fatalf("request for user %d, want 2", uid)
+			}
+			for range most + 2 {
+				switch outcome {
+				case "refused":
+					select {
+					case answer <- errors.New("denied"):
+					case <-time.After(100 * time.Millisecond): // shared
+					}
+				case "approved":
+					select {
+					case answer <- nil:
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}
+			if outcome == "cancelled" {
+				cancel()
+			}
+			for range most + 2 {
+				<-results
+			}
+			ctx = context.Background()
+			go connect(1, "10.2.0.1")
+			if outcome == "approved" {
+				// Nothing is left of requests that were approved. Some devices
+				// were admitted, so this one now exceeds the limit on this node.
+				if err := <-results; !errors.Is(err, ErrDeviceLimit) {
+					t.Fatalf("limit %d after approval: %v", limit, err)
+				}
+				manager.mu.Lock()
+				places, shared := len(manager.handoffPlaces), len(manager.handoffCalls)
+				manager.mu.Unlock()
+				if places != 0 || shared != 0 {
+					t.Fatalf("limit %d: %d places and %d requests left", limit, places, shared)
+				}
+				continue
+			}
+			if err := <-results; !errors.Is(err, ErrDeviceHandoff) || len(calls) != 0 {
+				t.Fatalf("limit %d: a %s request gave up its place at once: %v", limit, outcome, err)
+			}
+			waitHandoffForgotten(t, manager)
+			go connect(1, "10.2.0.1")
+			<-calls
+			answer <- errors.New("denied")
+			<-results
+			waitHandoffForgotten(t, manager)
+		}
+	}
+}
+
+func TestDeviceHandoffRefusalIsNotReusedOnceThePanelListsOtherIPs(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.ApplyDeviceBans(map[int]int64{})
+	calls := 0
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return errors.New("denied") })
+	for want, snapshot := range [][]string{{"192.0.2.1"}, {"192.0.2.1", "192.0.2.2"}, {"192.0.2.2"}} {
+		manager.UpdateGlobalDevices(map[int][]string{1: snapshot})
+		for range 3 {
+			if _, err := manager.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceHandoff) {
+				t.Fatal(err)
+			}
+		}
+		if calls != want+1 {
+			t.Fatalf("snapshot %v: %d requests, want %d", snapshot, calls, want+1)
+		}
+	}
+	waitHandoffForgotten(t, manager)
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if len(manager.handoffPlaces) != 0 {
+		t.Fatalf("places left: %v", manager.handoffPlaces)
+	}
+}
+
+func TestDeviceHandoffRebindBeyondTheRequestLimitIsRefused(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.ApplyDeviceBans(map[int]int64{})
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return errors.New("denied") })
+	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "198.51.100.2"}})
+	for i := range 2 * (maxHandoffCalls + 1) {
+		if err := lease.Rebind("", fmt.Sprintf("10.0.0.%d", i), 1); !errors.Is(err, ErrDeviceHandoff) {
+			t.Fatalf("rebind %d: %v", i, err)
+		}
+	}
+	if ips, _, _ := manager.ObserveUser(1, nil); !slices.Equal(ips, []string{"192.0.2.1"}) {
+		t.Fatalf("the lease moved to %v", ips)
+	}
+}
+
+func TestDeviceHandoffRequestUnderWayIsSharedAfterThePanelListsOtherIPs(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.ApplyDeviceBans(map[int]int64{})
+	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
+	calls, answer := make(chan int, 10), make(chan error)
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		calls <- 1
+		return <-answer
+	})
+	results := make(chan error, 2)
+	connect := func() {
+		_, err := manager.Acquire(1, "", "198.51.100.2", 1)
+		results <- err
+	}
+	go connect()
+	<-calls
+	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.2"}})
+	go connect()
+	waitHandoffWaiters(t, manager, 2)
+	answer <- errors.New("denied")
+	<-results
+	<-results
+	if len(calls) != 0 {
+		t.Fatal("the request under way was not shared")
+	}
+}
+
+func TestDeviceHandoffForgettingARefusalKeepsALaterRequest(t *testing.T) {
+	manager := NewDeviceManager(0)
+	manager.ApplyDeviceBans(map[int]int64{})
+	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
+	calls, answer := make(chan int, 10), make(chan error)
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		calls <- 1
+		return <-answer
+	})
+	results := make(chan error, 3)
+	connect := func() {
+		_, err := manager.Acquire(1, "", "198.51.100.2", 1)
+		results <- err
+	}
+	go connect()
+	<-calls
+	answer <- errors.New("denied")
+	<-results
+	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.2"}})
+	go connect()
+	<-calls
+	deadline := time.Now().Add(handoffRefusalTime + 2*time.Second)
+	for places := 2; places != 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		manager.mu.Lock()
+		places = manager.handoffPlaces[1]
+		manager.mu.Unlock()
+	}
+	go connect()
+	waitHandoffWaiters(t, manager, 2)
+	answer <- nil
+	if err := errors.Join(<-results, <-results); err != nil || len(calls) != 0 {
+		t.Fatalf("the later request was not shared: %v, %d more", err, len(calls))
+	}
+}
+
+func TestDeviceHandoffRebindOnTheSameIPGoesOnWithoutARequest(t *testing.T) {
+	for _, handoff := range []bool{true, false} {
+		manager := NewDeviceManager(0)
+		manager.ApplyDeviceBans(map[int]int64{})
+		calls := 0
+		if handoff {
+			manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return errors.New("denied") })
+		}
+		lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+		manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "198.51.100.2"}})
+		err := lease.Rebind("", "192.0.2.1", 1)
+		if !handoff {
+			// Without a panel to ask, the node decides by its own rule.
+			if !errors.Is(err, ErrDeviceLimit) || pendingBans(manager) != 1 {
+				t.Fatalf("without handoff: %v, %d bans", err, pendingBans(manager))
+			}
+			continue
+		}
+		if err != nil || calls != 0 {
+			t.Fatalf("same IP: %v after %d requests", err, calls)
+		}
+		if err := lease.Rebind("", "203.0.113.3", 1); !errors.Is(err, ErrDeviceHandoff) || calls != 1 {
+			t.Fatalf("other IP: %v after %d requests", err, calls)
+		}
+		manager.ApplyDeviceBans(map[int]int64{1: time.Now().Add(time.Minute).UnixMilli()})
+		if err := lease.Rebind("", "192.0.2.1", 1); err == nil {
+			t.Fatal("a banned user's session was rebound")
+		}
+	}
+}
+
+// waitHandoffForgotten waits until no request and no refusal is left.
+func waitHandoffForgotten(t *testing.T, manager *DeviceManager) {
+	t.Helper()
+	deadline := time.Now().Add(handoffRefusalTime + 2*time.Second)
+	for {
+		manager.mu.Lock()
+		left := len(manager.handoffPlaces)
+		manager.mu.Unlock()
+		if left == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("requests of %d users are left", left)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

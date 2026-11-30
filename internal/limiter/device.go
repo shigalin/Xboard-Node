@@ -49,12 +49,23 @@ type handoffKey struct {
 // handoffCall is one panel request shared by every connection that needs the
 // same answer. Its context ends when the last of them stops waiting.
 type handoffCall struct {
-	done    chan struct{}
-	err     error // set before done is closed
-	known   map[string]bool
-	waiters int
-	cancel  context.CancelFunc
+	done     chan struct{}
+	err      error // set before done is closed
+	finished bool
+	known    map[string]bool
+	waiters  int
+	cancel   context.CancelFunc
 }
+
+// A user can have this many panel requests under way, and one more for each
+// device allowed, however many IPs its connections come from. A request that
+// was not approved keeps its place for the time given, and answers connections
+// like it until the panel lists other IPs. Both bound what a single account can
+// cost the panel.
+const (
+	maxHandoffCalls    = 8
+	handoffRefusalTime = time.Second
+)
 
 // deviceState is the admission state shared by every scope of a manager.
 type deviceState struct {
@@ -73,6 +84,7 @@ type deviceState struct {
 	banNotify      chan struct{}
 	handoff        func(context.Context, int, string, []string) error
 	handoffCalls   map[handoffKey]*handoffCall
+	handoffPlaces  map[int]int // user ID => places taken
 	recordActivity atomic.Bool
 }
 
@@ -95,6 +107,7 @@ func NewDeviceManager(cooldown time.Duration) *DeviceManager {
 			global: make(map[int]map[string]bool), cooldown: cooldown, now: time.Now,
 			banDuration: DefaultDeviceLimitCooldown,
 			banNotify:   make(chan struct{}, 1), handoffCalls: make(map[handoffKey]*handoffCall),
+			handoffPlaces: make(map[int]int),
 		},
 		scoped: make(map[string]*DeviceLease),
 	}
@@ -216,8 +229,11 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 		closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved != nil)
 		if err != nil {
 			if err == ErrDeviceHandoff {
-				call := m.joinHandoffLocked(ctx, userID, ip, localIPs(u, ""))
+				call := m.joinHandoffLocked(ctx, userID, ip, localIPs(u, ""), limit)
 				m.mu.Unlock()
+				if call == nil {
+					return nil, ErrDeviceHandoff
+				}
 				if err := m.waitHandoff(ctx, call); err != nil {
 					return nil, errors.Join(ErrDeviceHandoff, err)
 				}
@@ -245,13 +261,21 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 	}
 }
 
-// joinHandoffLocked joins the panel request in progress for this IP, or starts
-// one. Connections opened together by one device wait for a single answer.
-func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip string, local []string) *handoffCall {
+// joinHandoffLocked joins the panel request in progress for this IP, or one
+// just refused, or starts one. Connections opened together by one device wait
+// for a single answer. It returns nil if the user has too many requests.
+func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip string, local []string, limit int) *handoffCall {
 	slices.Sort(local)
 	key := handoffKey{userID: userID, ip: ip, local: strings.Join(local, ",")}
 	call := m.handoffCalls[key]
+	if call != nil && call.finished && !maps.Equal(call.known, m.global[userID]) {
+		call = nil // the refusal was about other IPs
+	}
 	if call == nil {
+		if m.handoffPlaces[userID] >= maxHandoffCalls+limit {
+			return nil
+		}
+		m.handoffPlaces[userID]++
 		// One connection closing must not fail the others waiting with it.
 		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		call = &handoffCall{done: make(chan struct{}), known: maps.Clone(m.global[userID]), cancel: cancel}
@@ -260,17 +284,32 @@ func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip st
 		go func() {
 			err := resolve(shared, userID, ip, local)
 			m.mu.Lock()
-			if m.handoffCalls[key] == call {
-				delete(m.handoffCalls, key)
-			}
-			call.err = err
+			call.err, call.finished = err, true
 			close(call.done)
+			if err == nil {
+				m.endHandoffLocked(key, call)
+			} else {
+				time.AfterFunc(handoffRefusalTime, func() {
+					m.mu.Lock()
+					m.endHandoffLocked(key, call)
+					m.mu.Unlock()
+				})
+			}
 			m.mu.Unlock()
 			cancel()
 		}()
 	}
 	call.waiters++
 	return call
+}
+
+func (m *DeviceManager) endHandoffLocked(key handoffKey, call *handoffCall) {
+	if m.handoffCalls[key] == call {
+		delete(m.handoffCalls, key)
+	}
+	if m.handoffPlaces[key.userID]--; m.handoffPlaces[key.userID] == 0 {
+		delete(m.handoffPlaces, key.userID)
+	}
 }
 
 func (m *DeviceManager) waitHandoff(ctx context.Context, call *handoffCall) error {
@@ -280,7 +319,7 @@ func (m *DeviceManager) waitHandoff(ctx context.Context, call *handoffCall) erro
 	}
 	m.mu.Lock()
 	call.waiters--
-	if call.waiters == 0 {
+	if call.waiters == 0 && !call.finished {
 		// Do not let a later connection join a request that is being cancelled.
 		maps.DeleteFunc(m.handoffCalls, func(_ handoffKey, c *handoffCall) bool { return c == call })
 		call.cancel()
@@ -846,11 +885,15 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		}
 		u := m.users[l.userID]
 		oldIP := l.ip
-		closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved != nil)
+		// On the same IP it is an open connection that goes on.
+		closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved != nil || m.handoff != nil && ip == oldIP)
 		if err != nil {
 			if err == ErrDeviceHandoff {
-				call := m.joinHandoffLocked(ctx, l.userID, ip, localIPs(u, oldIP))
+				call := m.joinHandoffLocked(ctx, l.userID, ip, localIPs(u, oldIP), limit)
 				m.mu.Unlock()
+				if call == nil {
+					return ErrDeviceHandoff
+				}
 				if err := m.waitHandoff(ctx, call); err != nil {
 					return errors.Join(ErrDeviceHandoff, err)
 				}
