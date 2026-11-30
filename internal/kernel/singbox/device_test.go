@@ -3,9 +3,6 @@ package singbox
 import (
 	"context"
 	"errors"
-	"github.com/cedar2025/xboard-node/internal/kernel"
-	"github.com/cedar2025/xboard-node/internal/limiter"
-	"github.com/cedar2025/xboard-node/internal/model"
 	"io"
 	"maps"
 	"net"
@@ -16,10 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing/common/buf"
 	singM "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/common/uot"
 
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/cedar2025/xboard-node/internal/model"
 )
 
 type devicePacketConn struct {
@@ -211,6 +214,83 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 	}
 }
 
+func TestShadowsocksPacketSourceFollowsItsActualTransport(t *testing.T) {
+	user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
+	kernelInstance := New(config.KernelConfig{
+		Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+		CustomRoute: []map[string]any{
+			{"action": "sniff", "sniffer": []string{"dns"}},
+			{"ip_cidr": []string{"127.0.0.1/32"}, "outbound": "direct"},
+		},
+	})
+	defer kernelInstance.Stop()
+	spec := &model.NodeSpec{Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: freePort(t), Cipher: "aes-128-gcm"}
+	if err := kernelInstance.Start(spec, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	defer kernelInstance.devices.CloseUser(user.ID)
+	method, err := shadowaead.New(spec.Cipher, nil, user.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	destination := singM.SocksaddrFromNet(target.LocalAddr())
+	server := netip.AddrPortFrom(netip.MustParseAddr(spec.ListenIP), uint16(spec.ServerPort))
+
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			raw, err := net.DialTimeout(transport, server.String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			raw.SetDeadline(deadline)
+			target.SetDeadline(deadline)
+
+			var packets N.NetPacketConn
+			if transport == "tcp" {
+				stream, err := method.DialConn(raw, uot.RequestDestination(uot.Version))
+				if err != nil {
+					t.Fatal(err)
+				}
+				packets, err = (&uot.Client{}).DialConn(stream, false, destination)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				packets = method.DialPacketConn(raw)
+			}
+			const payload = "packet"
+			if _, err := packets.WriteTo([]byte(payload), target.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+			data := make([]byte, 64)
+			if n, _, err := target.ReadFrom(data); err != nil || string(data[:n]) != payload {
+				t.Fatalf("UDP destination received %q, %v", data[:n], err)
+			}
+
+			peer := netip.MustParseAddrPort(raw.LocalAddr().String())
+			source := limiter.TCPSource{Port: server.Port(), Client: peer}
+			ips, _, live, _ := kernelInstance.devices.ObserveUser(user.ID, limiter.TCPPeers{source: {}})
+			if !slices.Equal(ips, []string{peer.Addr().String()}) {
+				t.Fatalf("device IPs = %v, want %v", ips, peer.Addr())
+			}
+			var wantLive []string
+			if transport == "tcp" {
+				wantLive = ips
+			}
+			if !slices.Equal(live, wantLive) {
+				t.Fatalf("live IPs = %v, want %v", live, wantLive)
+			}
+		})
+	}
+}
+
 func tcpSource(client string) limiter.TCPSource {
 	return limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort(client)}
 }
@@ -220,21 +300,21 @@ func TestSourceIsTheNodesPortAndTheClient(t *testing.T) {
 	metadata := testInboundContext("user-1", "192.0.2.1")
 	metadata.InboundType = "vless"
 	metadata.Source.Port = 5000
-	if got := tracker.source(metadata, false); got != (limiter.TCPSource{}) {
+	if got := tracker.source(metadata, nil); got != (limiter.TCPSource{}) {
 		t.Fatalf("source without a known listener = %v", got)
 	}
 	for network, want := range map[string]limiter.TCPSource{
 		"": tcpSource("192.0.2.1:5000"), "tcp": tcpSource("192.0.2.1:5000"), "ws": {}, "grpc": {}, "httpupgrade": {}, "h2": {},
 	} {
 		tracker.SetListener(&model.NodeSpec{ServerPort: 443, Network: network})
-		if got := tracker.source(metadata, false); got != want {
+		if got := tracker.source(metadata, nil); got != want {
 			t.Errorf("%q: source = %v, want %v", network, got, want)
 		}
 	}
 	// FakeIP puts the requested destination into the metadata.
 	tracker.SetListener(&model.NodeSpec{ServerPort: 443})
 	metadata.OriginDestination.Port, metadata.FakeIP = 80, true
-	if got := tracker.source(metadata, false); got != tcpSource("192.0.2.1:5000") {
+	if got := tracker.source(metadata, nil); got != tcpSource("192.0.2.1:5000") {
 		t.Errorf("source of a FakeIP request = %v", got)
 	}
 }

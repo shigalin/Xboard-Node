@@ -12,9 +12,11 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	singM "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/common/uot"
 	"golang.org/x/time/rate"
 
 	"github.com/cedar2025/xboard-node/internal/limiter"
@@ -113,12 +115,12 @@ func (t *ConnTracker) SetListener(nc *model.NodeSpec) {
 // source is the TCP connection that carries the session. A session that does
 // not run over TCP has none: a connection from the same client port says
 // nothing about it.
-func (t *ConnTracker) source(metadata adapter.InboundContext, packet bool) limiter.TCPSource {
+func (t *ConnTracker) source(metadata adapter.InboundContext, packet N.PacketConn) limiter.TCPSource {
 	listener := t.listener.Load()
 	if listener == nil || !listener.direct {
 		return limiter.TCPSource{}
 	}
-	overTCP := !packet // the remaining inbounds also accept native UDP packets
+	overTCP := packet == nil
 	switch metadata.InboundType {
 	case C.TypeHysteria, C.TypeHysteria2, C.TypeTUIC:
 		overTCP = false
@@ -128,6 +130,12 @@ func (t *ConnTracker) source(metadata adapter.InboundContext, packet bool) limit
 		overTCP = listener.mieru
 	case C.TypeVMess, C.TypeVLESS, C.TypeTrojan, C.TypeAnyTLS, C.TypeSnell:
 		overTCP = true
+	default:
+		if packet != nil {
+			// The UoT router turns a TCP stream into a packet connection before
+			// routing wraps it for deadlines or caches sniffed packets.
+			_, overTCP = common.Cast[*uot.Conn](packet)
+		}
 	}
 	if !overTCP {
 		return limiter.TCPSource{}
@@ -147,7 +155,7 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		lease.SetSource(t.source(metadata, false))
+		lease.SetSource(t.source(metadata, nil))
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}
@@ -167,7 +175,7 @@ func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketC
 	}
 	if lease != nil {
 		tc.connID = lease.ID()
-		lease.SetSource(t.source(metadata, true))
+		lease.SetSource(t.source(metadata, conn))
 		if !lease.Bind(func() { tc.Close() }) {
 			return conn
 		}
