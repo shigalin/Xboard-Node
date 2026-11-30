@@ -225,6 +225,38 @@ func TestAuthenticatedErrorResponseEscapedTokenDoesNotLeak(t *testing.T) {
 	}
 }
 
+func TestDeviceHandoffAnswerRetriesBusyWithSameSample(t *testing.T) {
+	for _, firstStatus := range []int{http.StatusServiceUnavailable, http.StatusUnprocessableEntity, http.StatusOK} {
+		t.Run(fmt.Sprint(firstStatus), func(t *testing.T) {
+			bodies := make(chan string, 3)
+			server, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				bodies <- string(body)
+				if len(bodies) == 1 {
+					w.WriteHeader(firstStatus)
+				}
+				_, _ = io.WriteString(w, `{"checks":[]}`)
+			})
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := client.AnswerDeviceChecks(ctx, []DeviceHandoffAnswer{{ID: "check", UserID: 1, Sequence: 52}}, DeviceSampleTime{AtMS: 73, ErrorMS: 11})
+			if firstStatus == http.StatusServiceUnavailable {
+				if err != nil || len(bodies) != 2 {
+					t.Fatalf("busy answer: %d requests, err=%v", len(bodies), err)
+				}
+				if first, second := <-bodies, <-bodies; first != second {
+					t.Fatal("retry changed the sampled evidence")
+				}
+				return
+			}
+			if len(bodies) != 1 || (err != nil) != (firstStatus != http.StatusOK) {
+				t.Fatalf("status %d: %d requests, err=%v", firstStatus, len(bodies), err)
+			}
+		})
+	}
+}
+
 func TestGetConfig_Success(t *testing.T) {
 	ts, client := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/server/UniProxy/config" {

@@ -3,9 +3,13 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 )
+
+var errDeviceHandoffBusy = errors.New("device handoff status 503")
 
 type DeviceHandoffCheck struct {
 	ID     string `json:"id"`
@@ -71,9 +75,16 @@ type DeviceSampleTime struct{ AtMS, ErrorMS int64 }
 
 func (c *Client) AnswerDeviceChecks(ctx context.Context, answers []DeviceHandoffAnswer, sampled DeviceSampleTime) error {
 	var response struct{}
-	return c.deviceHandoff(ctx, map[string]interface{}{
+	payload := map[string]interface{}{
 		"answers": answers, "sampled_ms": sampled.AtMS, "sampled_error_ms": sampled.ErrorMS,
-	}, &response)
+	}
+	err := c.deviceHandoff(ctx, payload, &response)
+	// Some answers may already have been applied. Replay the same sequence
+	// and observation time once, within the caller's original time budget.
+	if ctx.Err() == nil && (errors.Is(err, errDeviceHandoffBusy) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return c.deviceHandoff(ctx, payload, &response)
+	}
+	return err
 }
 
 func (c *Client) deviceHandoff(ctx context.Context, payload map[string]interface{}, out interface{}) error {
@@ -93,6 +104,9 @@ func (c *Client) deviceHandoff(ctx context.Context, payload map[string]interface
 		return err
 	}
 	defer drainAndClose(response.Body)
+	if response.StatusCode == http.StatusServiceUnavailable {
+		return errDeviceHandoffBusy
+	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("device handoff status %d", response.StatusCode)
 	}
