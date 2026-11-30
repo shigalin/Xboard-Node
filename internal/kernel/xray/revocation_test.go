@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"io"
 	stdnet "net"
@@ -348,6 +349,114 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	ips, count = ld.GetConnectionState()
 	if count != 1 || !ips[u1.ID]["1.1.1.2"] || ips[u1.ID]["1.1.1.1"] {
 		t.Fatalf("owner lease did not rebind cleanly to 1.1.1.2: count=%d, ips=%v", count, ips)
+	}
+}
+
+// After a limit decrease a new IP can be refused because the other address
+// family exceeds the limit. That must not end what is open: the XUDP session
+// the new IP tried to continue, and the other streams of its Mux connection.
+func TestRefusalByTheOtherFamilyEndsNothingOpen(t *testing.T) {
+	for _, kind := range []string{"XUDP", "Mux stream"} {
+		for _, dropped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, limit dropped %v", kind, dropped), func(t *testing.T) {
+				ld, base := liveTestDispatcher(t)
+				ld.directTCP = true
+				ld.devices.ExpectDeviceBans()
+				user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111", DeviceLimit: 2}
+				ld.SetDeviceLimitFunc(nil, map[int]string{1: user.UUID})
+				ld.devices.UpdateUsers([]model.UserSpec{user})
+				memUser, err := toMemoryUser("vless", &model.NodeSpec{}, user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pc, err := stdnet.ListenPacket("udp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pc.Close()
+				dest := net.DestinationFromAddr(pc.LocalAddr())
+				start := func(ip string) *pipe.Writer {
+					si := *session.InboundFromContext(base)
+					si.User = memUser
+					si.Source = net.TCPDestination(net.ParseAddress(ip), 12345)
+					si.Local = net.TCPDestination(net.LocalHostIP, 443)
+					reader, writer := pipe.New()
+					downlink, output := pipe.New(pipe.WithoutSizeLimit())
+					worker := multiplex.NewServerWorker(session.ContextWithInbound(base, &si), ld.DispatchLink, &transport.Link{Reader: reader, Writer: output}, ld)
+					t.Cleanup(func() { worker.Close(); writer.Close(); downlink.Interrupt() })
+					return writer
+				}
+				send := func(writer *pipe.Writer, id uint16, status multiplex.SessionStatus, global bool, payload string) {
+					t.Helper()
+					meta := multiplex.FrameMetadata{SessionID: id, Target: dest, SessionStatus: status}
+					if global {
+						meta.GlobalID = [8]byte{9, byte(len(t.Name())), 4}
+					}
+					meta.Option.Set(multiplex.OptionData)
+					frame := buf.New()
+					frame.UDP = &dest
+					if err := meta.WriteTo(frame); err != nil {
+						t.Fatal(err)
+					}
+					binary.BigEndian.PutUint16(frame.Extend(2), uint16(len(payload)))
+					frame.WriteString(payload)
+					if err := writer.WriteMultiBuffer(buf.MultiBuffer{frame}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				packet := func(want string) bool {
+					data := make([]byte, 64)
+					pc.SetReadDeadline(time.Now().Add(time.Second))
+					n, _, err := pc.ReadFrom(data)
+					return err == nil && string(data[:n]) == want
+				}
+				hold := func(ip string) {
+					if _, err := ld.devices.Acquire(1, user.UUID, ip, user.DeviceLimit); err != nil {
+						t.Fatal(err)
+					}
+				}
+				drop := func() {
+					if dropped {
+						user.DeviceLimit = 1
+						ld.devices.UpdateUsers([]model.UserSpec{user})
+					}
+				}
+				hold("192.0.2.1")
+				hold("198.51.100.2")
+				carrier, next := "192.0.2.1", "2001:db8::7"
+				if kind == "Mux stream" {
+					next = carrier
+					carrier = "2001:db8::7"
+				}
+				open := start(carrier)
+				send(open, 1, multiplex.SessionStatusNew, kind == "XUDP", "one")
+				if !packet("one") {
+					t.Fatal("the first session did not work")
+				}
+				if kind == "XUDP" {
+					drop()
+					send(start(next), 1, multiplex.SessionStatusNew, true, "two")
+				} else {
+					// The client is away, so its open stream holds no IP.
+					ld.devices.UpdatePeers(limiter.TCPPeers{{Port: 443, Client: netip.MustParseAddrPort("[" + carrier + "]:12345")}: {Silent: time.Minute, Unanswered: 3}})
+					drop()
+					send(open, 2, multiplex.SessionStatusNew, false, "two")
+				}
+				if got := packet("two"); got == dropped {
+					t.Fatalf("second session admitted: %v", got)
+				}
+				if p, _ := ld.devices.PendingDeviceBans(); len(p) != 0 {
+					t.Fatal("the refusal was a ban")
+				}
+				if kind == "XUDP" && !dropped {
+					return // it goes on over the next carrier
+				}
+				send(open, 1, multiplex.SessionStatusKeep, false, "three")
+				if !packet("three") {
+					t.Fatal("the refusal ended an open session")
+				}
+			})
+		}
 	}
 }
 

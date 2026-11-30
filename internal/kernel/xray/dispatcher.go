@@ -113,6 +113,11 @@ func (d *LimitDispatcher) acquire(ctx context.Context) (*limiter.DeviceLease, in
 	return lease, uid, credential, err
 }
 
+// refusesOnlyNew reports whether admission left everything that is open alone.
+func refusesOnlyNew(err error) bool {
+	return errors.Is(err, limiter.ErrDeviceHandoff) || errors.Is(err, limiter.ErrDeviceFamily)
+}
+
 // clientSource is the TCP connection that carries the session. A native UDP
 // session has none: a TCP connection from the same port says nothing about it.
 func (d *LimitDispatcher) clientSource(ctx context.Context) limiter.TCPSource {
@@ -153,9 +158,9 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	lease, uid, credential, err := d.acquire(ctx)
 	if err != nil {
 		// Xray-core ends the whole Mux connection if one of its streams is
-		// rejected. The others are open connections, which stay open when the
-		// panel refuses a new one, so end only this stream.
-		if _, mux := link.Reader.(routing.UplinkPolicyReceiver); mux && errors.Is(err, limiter.ErrDeviceHandoff) {
+		// rejected. The others are open connections, which stay open when only
+		// a new one is refused, so end only this stream.
+		if _, mux := link.Reader.(routing.UplinkPolicyReceiver); mux && refusesOnlyNew(err) {
 			common.Interrupt(link.Reader)
 			common.Interrupt(link.Writer)
 			return nil
@@ -341,7 +346,7 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 			// and, unlike a hard error here, keeps the client's Mux alive.
 			return routing.ErrSessionNotOwned
 		}
-		if errors.Is(err, limiter.ErrDeviceHandoff) {
+		if refusesOnlyNew(err) {
 			// The pinned core preserves the current cached flow on a takeover
 			// rejection. Keep the old binding while the new source retries.
 			return errors.Join(routing.ErrForeignSession, err)

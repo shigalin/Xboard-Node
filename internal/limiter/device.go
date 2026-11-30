@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -26,6 +27,10 @@ var ErrDeviceHandoff = errors.New("cross-node device handoff not authorized")
 var deviceActivityStart = time.Now()
 
 var ErrDeviceLimit = errors.New("device limit exceeded")
+
+// ErrDeviceFamily refuses a new connection without a ban, because the other
+// address family exceeds the limit. Nothing is closed for it.
+var ErrDeviceFamily = fmt.Errorf("%w by the other address family", ErrDeviceLimit)
 var ErrConnectionClosed = errors.New("connection already closed")
 var ErrUserRevoked = errors.New("user identity revoked")
 
@@ -533,7 +538,7 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 			if !admission.replacement {
 				return admission, nil, false, nil
 			}
-			return admission, nil, false, ErrDeviceLimit
+			return admission, nil, false, ErrDeviceFamily
 		}
 		admission.replaced = make(map[string]bool, len(replaced))
 		for _, victim := range replaced {

@@ -324,7 +324,7 @@ func TestLimitDowngradeCannotTurnAnOtherFamilyConflictIntoABan(t *testing.T) {
 	m.ExpectDeviceBans()
 	first := mustAcquire(t, m, 1, "192.0.2.1", 2)
 	second := mustAcquire(t, m, 1, "192.0.2.2", 2)
-	if _, err := m.Acquire(1, "", "2001:db8::1", 1); !errors.Is(err, ErrDeviceLimit) {
+	if _, err := m.Acquire(1, "", "2001:db8::1", 1); !errors.Is(err, ErrDeviceFamily) || !errors.Is(err, ErrDeviceLimit) {
 		t.Fatalf("the connection should be refused until there is room: %v", err)
 	}
 	if first.closed || second.closed || pendingBans(m) != 0 {
