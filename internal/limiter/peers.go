@@ -6,12 +6,15 @@ import (
 )
 
 // Nodes probe an idle client this often, so a client that has not acknowledged
-// anything for PeerStale is gone. A phone asleep or an app in the background
-// still acknowledges: its system does, not the app.
+// anything for PeerStale is away. A phone asleep or an app in the background
+// still acknowledges: its system does, not the app. An away client may only
+// have lost its network for a while. Its connections stay open for PeerGone
+// but no longer take one of the account's places.
 const (
 	TCPKeepAliveIdle     = 30 * time.Second
 	TCPKeepAliveInterval = 10 * time.Second
 	PeerStale            = 45 * time.Second
+	PeerGone             = 5 * time.Minute
 )
 
 // TCPSource identifies a TCP connection by the node's port and the client end.
@@ -45,6 +48,8 @@ type TCPPeer struct {
 
 func (p TCPPeer) connected() bool { return !p.Ambiguous && p.Silent <= PeerStale }
 
-// gone requires failed attempts as well: a connection that nothing was sent
+// away requires failed attempts as well: a connection that nothing was sent
 // on, not even a probe, has been silent for no reason to worry.
-func (p TCPPeer) gone() bool { return !p.Ambiguous && p.Silent > PeerStale && p.Unanswered >= 2 }
+func (p TCPPeer) away() bool { return !p.Ambiguous && p.Silent > PeerStale && p.Unanswered >= 2 }
+
+func (p TCPPeer) gone() bool { return p.away() && p.Silent > PeerGone }

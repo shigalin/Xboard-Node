@@ -106,7 +106,7 @@ func TestBuildConfigProxyProtocolTrustedIPs(t *testing.T) {
 			}
 			inbound := cfg["inbounds"].([]M)[0]
 			sockopt, _ := inbound["streamSettings"].(M)["sockopt"].(M)
-			wantSockopt := M{"tcpKeepAliveIdle": 30, "tcpKeepAliveInterval": 10, "tcpUserTimeout": int64(45000)}
+			wantSockopt := M{"tcpKeepAliveIdle": 30, "tcpKeepAliveInterval": 10, "tcpUserTimeout": int64(300000)}
 			maps.Copy(wantSockopt, tt.want)
 			if !reflect.DeepEqual(sockopt, wantSockopt) {
 				t.Fatalf("sockopt = %#v, want %#v", sockopt, wantSockopt)

@@ -234,7 +234,7 @@ func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, an
 	if err != nil {
 		s.addDeviceWakeUsers(maps.Keys(wokenUsers))
 		if probe == deviceProbeAll {
-			s.devices.CloseGone(s.devicePeers())
+			s.devices.UpdatePeers(s.devicePeers())
 		}
 		return 0, err
 	}
@@ -271,7 +271,7 @@ func (s *Service) probeDeviceHandoffs(ctx context.Context, probe deviceProbe, an
 	}
 	if probe == deviceProbeAll || len(checks) > 0 {
 		peers := s.devicePeers()
-		s.devices.CloseGone(peers)
+		s.devices.UpdatePeers(peers)
 		if len(checks) > 0 {
 			s.answerDeviceChecks(ctx, checks, peers, response.NowMS, requested, received)
 		}

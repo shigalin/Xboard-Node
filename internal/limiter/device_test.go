@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -828,7 +831,7 @@ func TestRebindSwitchesTCPSourceWithTheLease(t *testing.T) {
 			if test.source.Client.IsValid() {
 				newPeers[test.source] = TCPPeer{}
 			}
-			manager.CloseGone(newPeers)
+			manager.UpdatePeers(newPeers)
 			ips, _, live, _ := manager.ObserveUser(1, newPeers)
 			switch {
 			case test.refuse:
@@ -883,8 +886,8 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 		at("192.0.2.4:1000"): silent(PeerStale+time.Millisecond, 0),
 		at("192.0.2.4:1001"): silent(time.Hour, 1),
 	}
-	manager.CloseGone(nil)
-	manager.CloseGone(peers)
+	manager.UpdatePeers(nil)
+	manager.UpdatePeers(peers)
 	ips, _, live, proxyLive := manager.ObserveUser(1, peers)
 	slices.Sort(live)
 	answered := []string{"192.0.2.3", "192.0.2.5"}
@@ -895,7 +898,7 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 		t.Fatalf("which clients used a PROXY listener: %v", proxyLive)
 	}
 	peers[at("192.0.2.5:1001")] = silent(time.Hour, 5)
-	manager.CloseGone(peers)
+	manager.UpdatePeers(peers)
 	_, _, live, proxyLive = manager.ObserveUser(1, peers)
 	if !isClosed(closed) || !slices.Contains(live, "192.0.2.5") || len(proxyLive) != 0 {
 		t.Fatalf("after PROXY carrier died: live %v, proxy live %v", live, proxyLive)
@@ -911,7 +914,7 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	for _, state := range []TCPPeer{silent(0, 0), silent(time.Hour, 5)} {
 		state.Ambiguous = true
 		peers[at("192.0.2.4:1001")] = state
-		manager.CloseGone(peers)
+		manager.UpdatePeers(peers)
 		if _, _, live, _ := manager.ObserveUser(1, peers); slices.Contains(live, "192.0.2.4") || isClosed(oneMissed) {
 			t.Fatalf("%+v was judged: live %v", state, live)
 		}
@@ -919,14 +922,14 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 
 	// A client that stopped answering is gone, and its IP with it unless
 	// another of its connections still holds it open.
-	peers[at("192.0.2.4:1001")] = silent(PeerStale+time.Millisecond, 2)
-	manager.CloseGone(peers)
+	peers[at("192.0.2.4:1001")] = silent(PeerGone+time.Millisecond, 2)
+	manager.UpdatePeers(peers)
 	ips, _, _, _ = manager.ObserveUser(1, peers)
 	if !isClosed(oneMissed) || isClosed(unprobed) || !slices.Contains(ips, "192.0.2.4") {
 		t.Fatalf("open %v after one of two connections died", ips)
 	}
-	peers[at("192.0.2.4:1000")] = silent(time.Minute, 2)
-	manager.CloseGone(peers)
+	peers[at("192.0.2.4:1000")] = silent(time.Hour, 2)
+	manager.UpdatePeers(peers)
 	ips, _, live, _ = manager.ObserveUser(1, peers)
 	slices.Sort(live)
 	if !isClosed(unprobed) || slices.Contains(ips, "192.0.2.4") || !slices.Equal(live, answered) {
@@ -1417,5 +1420,262 @@ func TestDeviceBanIsReportedAfterItEndedLocally(t *testing.T) {
 		if pendingBans(m) != 0 {
 			t.Fatalf("%v: a violation too old for any ban is still reported", duration)
 		}
+	}
+}
+
+func TestAnAwayClientKeepsItsConnectionButNotItsPlace(t *testing.T) {
+	const a, b, other = "192.0.2.1", "198.51.100.2", "203.0.113.3"
+	source := func(ip string) TCPSource {
+		return TCPSource{Port: 443, Client: netip.AddrPortFrom(netip.MustParseAddr(ip), 1000)}
+	}
+	here, away, gone := TCPPeer{}, TCPPeer{Silent: PeerStale + time.Millisecond, Unanswered: 2}, TCPPeer{Silent: PeerGone + time.Millisecond, Unanswered: 9}
+	for name, test := range map[string]struct {
+		limit   int
+		leave   TCPPeer                          // how the client's connection looks first
+		between func(*testing.T, *DeviceManager) // what happens then
+		back    map[TCPSource]TCPPeer            // how it looks afterwards
+		ips     []string
+		closed  bool
+	}{
+		"returns":                 {1, away, nil, TCPPeers{source(a): here}, []string{a}, false},
+		"still away":              {1, away, nil, TCPPeers{source(a): away}, nil, false},
+		"silent but not long":     {1, TCPPeer{Silent: PeerStale, Unanswered: 9}, nil, TCPPeers{source(a): {Silent: PeerStale, Unanswered: 9}}, []string{a}, false},
+		"one probe missed":        {1, TCPPeer{Silent: time.Hour, Unanswered: 1}, nil, TCPPeers{source(a): {Silent: time.Hour, Unanswered: 1}}, []string{a}, false},
+		"stays away to the limit": {1, away, nil, TCPPeers{source(a): {Silent: PeerGone, Unanswered: 9}}, nil, false},
+		"stays away longer":       {1, away, nil, TCPPeers{source(a): gone}, nil, true},
+		"gone at once":            {1, gone, nil, TCPPeers{source(a): gone}, nil, true},
+		"not listed":              {1, away, nil, TCPPeers{source(other): here}, []string{a}, false},
+		"nothing listed":          {1, away, nil, TCPPeers{}, []string{a}, false},
+		"no knowledge":            {1, away, nil, nil, nil, false},
+		"place taken, ending":     {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 1) }, TCPPeers{}, []string{b}, true},
+		"unlimited":               {0, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 0) }, TCPPeers{source(a): here}, []string{a, b}, false},
+		"ambiguous":               {1, away, nil, TCPPeers{source(a): {Silent: time.Hour, Unanswered: 9, Ambiguous: true}}, []string{a}, false},
+		"returned and silent":     {1, away, nil, TCPPeers{source(a): {Silent: time.Minute, Unanswered: 1}}, []string{a}, false},
+		"place taken, ambiguous":  {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 1) }, TCPPeers{source(a): {Ambiguous: true}}, []string{b}, true},
+		"place taken here":        {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 1) }, TCPPeers{source(a): here}, []string{b}, true},
+		"place taken elsewhere":   {1, away, func(t *testing.T, m *DeviceManager) { m.UpdateGlobalDevices(map[int][]string{1: {b}}) }, TCPPeers{source(a): here}, nil, true},
+		"place taken and left":    {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 1).Release() }, TCPPeers{source(a): here}, []string{a}, false},
+		"another place left":      {2, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, b, 2) }, TCPPeers{source(a): here}, []string{a, b}, false},
+		"other family":            {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, "2001:db8::1", 1) }, TCPPeers{source(a): here}, []string{a, "2001:db8::1"}, false},
+		"same IP open again":      {1, away, func(t *testing.T, m *DeviceManager) { mustAcquire(t, m, 1, a, 1) }, TCPPeers{source(a): here}, []string{a}, false},
+		"same IP open, another elsewhere": {1, away, func(t *testing.T, m *DeviceManager) {
+			mustAcquire(t, m, 1, a, 1)
+			m.UpdateGlobalDevices(map[int][]string{1: {b}})
+		}, TCPPeers{source(a): here}, []string{a}, false},
+		"stale snapshot": {1, away, func(t *testing.T, m *DeviceManager) {
+			m.UpdateGlobalDevices(map[int][]string{1: {b}})
+			now := m.now().Add(globalDeviceTTL + time.Second)
+			m.now = func() time.Time { return now }
+		}, TCPPeers{source(a): here}, []string{a}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager := NewDeviceManager(0)
+			lease := mustAcquire(t, manager, 1, a, test.limit)
+			lease.SetSource(source(a))
+			closed := make(chan struct{})
+			lease.Bind(func() { close(closed) })
+			manager.UpdatePeers(TCPPeers{source(a): test.leave})
+			manager.UpdatePeers(TCPPeers{source(a): test.leave}) // a second look changes nothing
+			manager.Snapshot()
+			if test.between != nil {
+				test.between(t, manager)
+			}
+			manager.UpdatePeers(test.back)
+			manager.Snapshot()
+			ips, _, live, _ := manager.ObserveUser(1, test.back)
+			slices.Sort(ips)
+			slices.Sort(test.ips)
+			if !slices.Equal(ips, test.ips) && len(ips)+len(test.ips) > 0 {
+				t.Fatalf("IPs = %v, want %v", ips, test.ips)
+			}
+			for _, ip := range live {
+				if !slices.Contains(ips, ip) {
+					t.Fatalf("live %v beyond the IPs %v", live, ips)
+				}
+			}
+			select {
+			case <-closed:
+				if !test.closed {
+					t.Fatal("closed the connection")
+				}
+			case <-time.After(50 * time.Millisecond):
+				if test.closed {
+					t.Fatal("kept the connection")
+				}
+			}
+			if pendingBans(manager) != 0 {
+				t.Fatal("started a ban")
+			}
+			lease.Release()
+			lease.Release()
+			if alive, _ := manager.Snapshot(); alive[1][a] && !strings.HasPrefix(name, "same IP open") {
+				t.Fatalf("released lease still holds its IP: %v", alive)
+			}
+			if u := manager.users[1]; u != nil {
+				for ip, n := range u.ips {
+					if n <= 0 {
+						t.Fatalf("count of %s is %d", ip, n)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAnAwayLeaseIsBannedRevokedAndRebound(t *testing.T) {
+	source := TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+	away := TCPPeers{source: {Silent: time.Minute, Unanswered: 3}}
+	for name, end := range map[string]func(*DeviceManager, *DeviceLease) bool{ // whether it closes the lease
+		"ban": func(m *DeviceManager, _ *DeviceLease) bool {
+			m.ApplyDeviceBans(map[int]int64{1: time.Now().Add(time.Hour).UnixMilli()})
+			return true
+		},
+		"revoke":                func(m *DeviceManager, _ *DeviceLease) bool { m.UpdateUsers(nil); return true },
+		"close":                 func(m *DeviceManager, _ *DeviceLease) bool { m.CloseUser(1); return true },
+		"rebind to the same IP": func(m *DeviceManager, l *DeviceLease) bool { return l.Rebind("", "192.0.2.1", 1) != nil },
+		"rebind to another IP":  func(m *DeviceManager, l *DeviceLease) bool { return l.Rebind("", "192.0.2.9", 1) != nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager := NewDeviceManager(0)
+			lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+			lease.SetSource(source)
+			closed := make(chan struct{})
+			lease.Bind(func() { close(closed) })
+			manager.UpdatePeers(away)
+			if alive, n := manager.Snapshot(); len(alive) != 0 || n != 1 {
+				t.Fatalf("alive %v, %d connections", alive, n)
+			}
+			closes := end(manager, lease)
+			want := map[string]int{"rebind to the same IP": 1, "rebind to another IP": 1}[name]
+			total := 0
+			if u := manager.users[1]; u != nil {
+				for _, n := range u.ips {
+					total += n
+				}
+			}
+			if total != want {
+				t.Fatalf("IP count = %d, want %d", total, want)
+			}
+			if closes {
+				select {
+				case <-closed:
+				case <-time.After(time.Second):
+					t.Fatal("kept the connection")
+				}
+			} else if manager.UpdatePeers(away); total != 1 || lease.away {
+				t.Fatal("the old carrier still decides about a rebound lease")
+			}
+			lease.Release()
+			if alive, n := manager.Snapshot(); len(alive) != 0 || n != 0 {
+				t.Fatalf("left behind %v, %d", alive, n)
+			}
+		})
+	}
+}
+
+func TestAnAwayLeaseDoesNotMoveThePlaceOfAnotherOne(t *testing.T) {
+	source := TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+	manager := NewDeviceManager(0)
+	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	lease.SetSource(source)
+	manager.UpdatePeers(TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
+	mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	// The place of the other connection stays taken.
+	if err := lease.Rebind("", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatalf("rebind = %v", err)
+	}
+}
+
+// Whatever happens to leases in whatever order, an IP is held exactly by the
+// open leases whose client is not away.
+func TestAnIPIsHeldByTheLeasesThatAreNotAway(t *testing.T) {
+	ips := []string{"192.0.2.1", "198.51.100.2", "2001:db8::1", "2001:db8::2"}
+	for seed := range uint64(300) {
+		random := rand.New(rand.NewPCG(seed, 1))
+		manager := NewDeviceManager(time.Nanosecond)
+		var leases []*DeviceLease
+		limit := random.IntN(4)
+		for step := range 60 {
+			ip := ips[random.IntN(len(ips))]
+			var lease *DeviceLease
+			if len(leases) > 0 {
+				lease = leases[random.IntN(len(leases))]
+			}
+			switch random.IntN(7) {
+			case 0, 1:
+				if acquired, err := manager.Acquire(1, "", ip, limit); err == nil {
+					acquired.SetSource(TCPSource{Port: 443, Client: netip.AddrPortFrom(netip.MustParseAddr(ip), uint16(step+1))})
+					leases = append(leases, acquired)
+				}
+			case 2:
+				if lease != nil {
+					lease.Release()
+				}
+			case 3:
+				if lease != nil {
+					lease.RebindContext(context.Background(), "", ip, limit, lease.source)
+				}
+			case 4:
+				manager.Snapshot()
+			case 5:
+				manager.UpdateGlobalDevices(map[int][]string{1: {ip}})
+			default:
+				peers := TCPPeers{}
+				for _, l := range leases {
+					if random.IntN(5) > 0 {
+						peers[TCPSource{Port: l.source.Port, Client: l.source.Client}] = TCPPeer{
+							Silent: []time.Duration{0, time.Minute, time.Hour}[random.IntN(3)], Unanswered: random.IntN(4), Ambiguous: random.IntN(6) == 0,
+						}
+					}
+				}
+				manager.UpdatePeers(peers)
+			}
+			want := map[string]int{}
+			for _, l := range leases {
+				if !l.closed && !l.away {
+					want[l.ip]++
+				}
+			}
+			got := map[string]int{}
+			if u := manager.users[1]; u != nil {
+				got = u.ips
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("seed %d, step %d: IPs %v, want %v", seed, step, got, want)
+			}
+			for _, l := range leases {
+				if !l.closed && manager.users[1].conns[l.id] != l {
+					t.Fatalf("seed %d, step %d: an open lease is no longer known", seed, step)
+				}
+			}
+		}
+	}
+}
+
+func TestAnAwayLeaseIsNotObservedAndKeepsTheLimitOfItsRebind(t *testing.T) {
+	source := TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+	here, away := TCPPeers{source: {}}, TCPPeers{source: {Silent: time.Minute, Unanswered: 3}}
+	manager := NewDeviceManager(0)
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	lease.SetSource(source)
+	lease.MarkActivity()
+	if ips, idle, live, _ := manager.ObserveUser(1, here); len(ips) != 1 || len(idle) != 1 || len(live) != 1 {
+		t.Fatalf("before: IPs %v, idle %v, live %v", ips, idle, live)
+	}
+	manager.UpdatePeers(away)
+	// The client answered again after the update.
+	if ips, idle, live, _ := manager.ObserveUser(1, here); len(ips) != 0 || len(idle) != 0 || len(live) != 0 {
+		t.Fatalf("away: IPs %v, idle %v, live %v", ips, idle, live)
+	}
+	manager.UpdatePeers(here)
+	if err := lease.RebindContext(context.Background(), "", "192.0.2.1", 2, source); err != nil {
+		t.Fatal(err)
+	}
+	manager.UpdatePeers(away)
+	mustAcquire(t, manager, 1, "198.51.100.2", 2)
+	manager.UpdatePeers(here)
+	if ips, _, _, _ := manager.ObserveUser(1, here); len(ips) != 2 {
+		t.Fatalf("IPs %v after a rebind with a limit of 2", ips)
 	}
 }

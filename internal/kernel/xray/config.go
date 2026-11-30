@@ -225,7 +225,7 @@ func buildInbound(nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert)
 		// Notice clients that are gone, so their IPs do not stay online.
 		sockopt["tcpKeepAliveIdle"] = int(limiter.TCPKeepAliveIdle.Seconds())
 		sockopt["tcpKeepAliveInterval"] = int(limiter.TCPKeepAliveInterval.Seconds())
-		sockopt["tcpUserTimeout"] = limiter.PeerStale.Milliseconds()
+		sockopt["tcpUserTimeout"] = limiter.PeerGone.Milliseconds()
 	}
 	return inbound
 }

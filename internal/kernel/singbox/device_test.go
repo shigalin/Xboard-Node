@@ -199,7 +199,7 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 				t.Errorf("%s, packet=%v: tied to the client's TCP connection = %v", inbound, packet, tied)
 			}
 			// The client's TCP connection from the same port is dead.
-			tracker.devices.CloseGone(limiter.TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
+			tracker.devices.UpdatePeers(limiter.TCPPeers{source: {Silent: time.Hour, Unanswered: 3}})
 			select {
 			case <-closed:
 				if !want[i] {

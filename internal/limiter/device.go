@@ -251,7 +251,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 			m.approveLocked(u, userID, ip, approved)
 		}
 		m.nextID++
-		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, id: strconv.FormatUint(m.nextID, 36)}
+		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, id: strconv.FormatUint(m.nextID, 36)}
 		u.ips[ip]++
 		u.conns[l.id] = l
 		m.conns[l.id] = l
@@ -585,7 +585,7 @@ func (m *DeviceManager) Snapshot() (map[int]map[string]bool, int) {
 	alive := make(map[int]map[string]bool)
 	for uid, u := range m.users {
 		if len(u.ips) == 0 {
-			if !now.Before(u.banUntil) {
+			if len(u.conns) == 0 && !now.Before(u.banUntil) {
 				delete(m.users, uid)
 			}
 			continue
@@ -705,14 +705,18 @@ func (m *DeviceManager) releaseLocked(l *DeviceLease) func() {
 	delete(u.conns, l.id)
 	delete(m.conns, l.id)
 	delete(l.manager.scoped, l.id)
-	u.ips[l.ip]--
 	u.leaveLocked(l)
 	return l.closer
 }
 
-// leaveLocked runs after a lease gave up its IP. The IP keeps the lease's last
-// uplink while other connections hold it open, and nothing once none do.
+// leaveLocked gives up the lease's IP, unless its client's absence already did.
+// The IP keeps the lease's last uplink while other connections hold it open, and
+// nothing once none do.
 func (u *deviceUser) leaveLocked(l *DeviceLease) {
+	if l.away {
+		return
+	}
+	u.ips[l.ip]--
 	if u.ips[l.ip] == 0 {
 		delete(u.ips, l.ip)
 		delete(u.approved, l.ip)
@@ -745,6 +749,8 @@ type DeviceLease struct {
 	uuid     string
 	ip       string
 	id       string
+	limit    int  // when the lease was acquired or last rebound
+	away     bool // the client stopped answering, so the lease does not hold its IP
 	closed   bool
 	closer   func()
 	source   TCPSource
@@ -810,24 +816,56 @@ func (m *DeviceManager) SourcePorts() []uint16 {
 	return slices.Sorted(maps.Keys(ports))
 }
 
-// CloseGone closes the connections whose client is gone, so that its IP does
-// not stay online until the kernel notices, which can take 15 minutes while
-// data waits to be sent.
-func (m *DeviceManager) CloseGone(peers TCPPeers) {
-	if len(peers) == 0 {
+// UpdatePeers has the connections whose client stopped answering give up their
+// IP, and closes them if it does not return. One that returns takes its IP
+// again if it still fits the limit. Otherwise another device took the place
+// meanwhile, and the connection is closed without a ban. A connection that is
+// not listed, because it is ending, holds its IP like one that returns.
+func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
+	if peers == nil {
 		return
 	}
 	m.mu.Lock()
 	var closers []func()
 	for _, l := range m.conns {
-		if peer, known := peers.peer(l.source); known && peer.gone() {
+		peer, _ := peers.peer(l.source)
+		u := m.users[l.userID]
+		switch {
+		case !l.away && !peer.away():
+			// The client answers, or nothing is known about it.
+		case peer.gone(), !peer.away() && !m.fitsLocked(u, l):
 			if closer := m.releaseLocked(l); closer != nil {
 				closers = append(closers, closer)
 			}
+		case peer.away():
+			u.leaveLocked(l)
+			l.away = true
+		default:
+			l.away = false
+			u.ips[l.ip]++
 		}
 	}
 	m.mu.Unlock()
 	closeDevices(closers)
+}
+
+// fitsLocked reports whether the lease's IP fits the limit, like checkLocked but
+// without asking the panel or starting a ban.
+func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
+	if l.limit <= 0 || u.ips[l.ip] > 0 {
+		return true
+	}
+	var devices deviceSet
+	devices.add(l.ip)
+	for ip := range u.ips {
+		devices.add(ip)
+	}
+	if !m.globalUpdate.IsZero() && m.now().Sub(m.globalUpdate) <= globalDeviceTTL {
+		for ip := range m.global[l.userID] {
+			devices.add(ip)
+		}
+	}
+	return devices.count() <= l.limit
 }
 
 // ObserveUser reads the open IPs directly rather than using the reporting
@@ -847,7 +885,7 @@ func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, i
 	seen := make(map[string]bool)
 	proxySeen := make(map[string]bool)
 	for _, l := range u.conns {
-		if peer, known := peers.peer(l.source); known && peer.connected() {
+		if peer, known := peers.peer(l.source); known && peer.connected() && !l.away {
 			if !seen[l.ip] {
 				seen[l.ip] = true
 				live = append(live, l.ip)
@@ -864,7 +902,9 @@ func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, i
 		last = make(map[string]int64)
 	}
 	for _, l := range u.conns {
-		last[l.ip] = max(last[l.ip], l.activity.Load())
+		if !l.away {
+			last[l.ip] = max(last[l.ip], l.activity.Load())
+		}
 	}
 	now := time.Since(deviceActivityStart)
 	for ip, at := range last {
@@ -899,6 +939,9 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		}
 		u := m.users[l.userID]
 		oldIP := l.ip
+		if l.away {
+			oldIP = "" // already given up
+		}
 		// On the same IP it is an open connection that goes on.
 		closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved != nil || m.handoff != nil && ip == oldIP)
 		if err != nil {
@@ -926,13 +969,11 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		}
 		// Add first: rebinding the only lease to its own IP keeps the approval.
 		u.ips[ip]++
-		u.ips[oldIP]--
-		if oldIP != ip {
-			u.leaveLocked(l)
-			l.ip = ip
+		u.leaveLocked(l)
+		if l.ip != ip {
 			l.activity.Store(0)
 		}
-		l.source = source
+		l.ip, l.away, l.limit, l.source = ip, false, limit, source
 		m.mu.Unlock()
 		return nil
 	}
