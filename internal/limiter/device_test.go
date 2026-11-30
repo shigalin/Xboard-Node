@@ -929,7 +929,10 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
 	// A connection that has not yet picked up its answer.
 	manager.mu.Lock()
-	call := manager.joinHandoffLocked(context.Background(), 1, "198.51.100.2", nil, 1)
+	user := &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
+	user.setReplacementLimit(1)
+	manager.users[1] = user
+	call := manager.joinHandoffLocked(context.Background(), user, 1, "198.51.100.2", nil, 1)
 	manager.mu.Unlock()
 	<-call.done
 	mustAcquire(t, manager, 1, "198.51.100.2", 1).Release()
@@ -1246,6 +1249,11 @@ func TestDeviceHandoffRequestsOfOneUserAreLimited(t *testing.T) {
 			go connect(2, "10.0.0.0")
 			if uid := <-calls; uid != 2 {
 				t.Fatalf("request for user %d, want 2", uid)
+			}
+			if outcome == "approved" {
+				// The remote conflict ended. Concurrent local reservations can
+				// proceed without reusing approvals for different projections.
+				manager.ClearGlobalDevices()
 			}
 			for range most + 2 {
 				switch outcome {

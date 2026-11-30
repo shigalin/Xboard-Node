@@ -40,8 +40,10 @@ type deviceUser struct {
 	approved map[string]deviceApproval
 	// Last client uplink of closed connections, for IPs that are still open.
 	uplink map[string]int64
-	// When a new IP took the place of an earlier one on this node.
-	replacedAt []time.Time
+	// When a new IP took the place of an earlier one under this limit.
+	replacementLimit  int
+	replacedAt        []time.Time
+	admissionRevision uint64 // invalidate evidence and in-flight decisions when the limit changes
 }
 
 // A new IP that does not fit the limit on this node takes the place of an
@@ -61,6 +63,11 @@ type deviceKey struct {
 	ip     string
 }
 
+type deviceIdentity struct {
+	uuid  string
+	limit int
+}
+
 type deviceApproval struct {
 	limit int
 	known map[string]bool
@@ -70,6 +77,8 @@ type handoffKey struct {
 	userID    int
 	ip, local string
 	limit     int
+	owner     *deviceUser
+	revision  uint64
 }
 
 // handoffCall is one panel request shared by every connection that needs the
@@ -78,7 +87,7 @@ type handoffCall struct {
 	done     chan struct{}
 	err      error // set before done is closed
 	finished bool
-	limit    int
+	key      handoffKey
 	known    map[string]bool
 	waiters  int
 	cancel   context.CancelFunc
@@ -92,6 +101,9 @@ type handoffCall struct {
 const (
 	maxHandoffCalls    = 8
 	handoffRefusalTime = time.Second
+	// The panel waits two seconds. Allow one more for round trips, including
+	// another request if the proposed replacement changes during the wait.
+	handoffAdmissionTimeout = 3 * time.Second
 )
 
 // deviceState is the admission state shared by every scope of a manager.
@@ -99,11 +111,10 @@ type deviceState struct {
 	mu             sync.Mutex
 	users          map[int]*deviceUser
 	conns          map[string]*DeviceLease
-	global         map[int]map[string]bool
-	localOnly      map[deviceKey]bool // reported by this node alone, from the same snapshot as global
+	remote         map[int]map[string]bool // panel snapshot, excluding IPs reported by this node alone
 	globalUpdate   time.Time
 	cooldown       time.Duration
-	identities     map[int]string // nil until the first successful user update
+	identities     map[int]deviceIdentity // nil until the first successful user update
 	nextID         uint64
 	now            func() time.Time
 	pendingBans    map[int]int64 // nil when using local-only cooldown
@@ -133,7 +144,7 @@ func NewDeviceManager(cooldown time.Duration) *DeviceManager {
 	return &DeviceManager{
 		deviceState: &deviceState{
 			users: make(map[int]*deviceUser), conns: make(map[string]*DeviceLease),
-			global: make(map[int]map[string]bool), cooldown: cooldown, now: time.Now,
+			cooldown: cooldown, now: time.Now,
 			banDuration: DefaultDeviceLimitCooldown,
 			banNotify:   make(chan struct{}, 1), handoffCalls: make(map[handoffKey]*handoffCall),
 			handoffPlaces: make(map[int]int),
@@ -281,22 +292,27 @@ func (m *DeviceManager) Acquire(userID int, uuid, ip string, limit int) (*Device
 func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip string, limit int) (*DeviceLease, error) {
 	ip = deviceIP(ip)
 	var approved *handoffCall
+	var stopWaiting context.CancelFunc
 	for {
 		m.mu.Lock()
 		if !m.identityAllowedLocked(userID, uuid) {
 			m.mu.Unlock()
 			return nil, ErrUserRevoked
 		}
-		limit, approved = m.refreshApprovedLimitLocked(uuid, limit, approved)
+		limit, approved = m.refreshApprovedLimitLocked(userID, uuid, limit, approved)
 		u := m.users[userID]
 		if u == nil {
 			u = &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
 			m.users[userID] = u
 		}
-		replaced, closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved != nil)
+		admission, closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved)
 		if err != nil {
 			if err == ErrDeviceHandoff {
-				call := m.joinHandoffLocked(ctx, userID, ip, withoutIPs(localIPs(u, ""), replaced), limit)
+				if stopWaiting == nil {
+					ctx, stopWaiting = context.WithTimeout(ctx, handoffAdmissionTimeout)
+					defer stopWaiting()
+				}
+				call := m.joinHandoffLocked(ctx, u, userID, ip, admission.local, limit)
 				m.mu.Unlock()
 				if call == nil {
 					return nil, ErrDeviceHandoff
@@ -314,12 +330,12 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 			closeDevices(closers)
 			return nil, err
 		}
-		if approved != nil {
-			m.approveLocked(u, userID, ip, approved)
+		if admission.approved != nil {
+			m.approveLocked(u, userID, ip, admission.approved)
 		}
 		// Only now that the connection is admitted: a refusal by the panel
 		// must not cost the earlier device its connections.
-		closers = m.replaceLocked(u, replaced, nil)
+		closers = m.replaceLocked(u, admission, nil)
 		m.nextID++
 		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, number: m.nextID, id: strconv.FormatUint(m.nextID, 36)}
 		l.opened = time.Since(deviceActivityStart).Nanoseconds()
@@ -328,8 +344,8 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 		m.conns[l.id] = l
 		m.scoped[l.id] = l
 		m.mu.Unlock()
-		if len(replaced) > 0 {
-			logDeviceReplaced(userID, ip, replaced)
+		if len(admission.replaced) > 0 {
+			logDeviceReplaced(userID, ip, admission.replaced)
 		}
 		closeDevices(closers)
 		return l, nil
@@ -339,11 +355,13 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 // joinHandoffLocked joins the panel request in progress for this IP, or one
 // just refused, or starts one. Connections opened together by one device wait
 // for a single answer. It returns nil if the user has too many requests.
-func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip string, local []string, limit int) *handoffCall {
-	slices.Sort(local)
-	key := handoffKey{userID: userID, ip: ip, local: strings.Join(local, ","), limit: limit}
+func (m *DeviceManager) joinHandoffLocked(ctx context.Context, user *deviceUser, userID int, ip string, local []string, limit int) *handoffCall {
+	if ctx.Err() != nil {
+		return nil
+	}
+	key := handoffKey{userID: userID, ip: ip, local: handoffLocalKey(local), limit: limit, owner: user, revision: user.admissionRevision}
 	call := m.handoffCalls[key]
-	if call != nil && call.finished && !maps.Equal(call.known, m.global[userID]) {
+	if call != nil && call.finished && !maps.Equal(call.known, m.remote[userID]) {
 		call = nil // the refusal was about other IPs
 	}
 	if call == nil {
@@ -352,8 +370,8 @@ func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip st
 		}
 		m.handoffPlaces[userID]++
 		// One connection closing must not fail the others waiting with it.
-		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		call = &handoffCall{done: make(chan struct{}), limit: limit, known: maps.Clone(m.global[userID]), cancel: cancel}
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), handoffAdmissionTimeout)
+		call = &handoffCall{done: make(chan struct{}), key: key, known: m.remote[userID], cancel: cancel}
 		m.handoffCalls[key] = call
 		resolve := m.handoff
 		go func() {
@@ -378,6 +396,11 @@ func (m *DeviceManager) joinHandoffLocked(ctx context.Context, userID int, ip st
 	return call
 }
 
+func handoffLocalKey(local []string) string {
+	slices.Sort(local)
+	return strings.Join(local, ",")
+}
+
 func (m *DeviceManager) endHandoffLocked(key handoffKey, call *handoffCall) {
 	if m.handoffCalls[key] == call {
 		delete(m.handoffCalls, key)
@@ -396,7 +419,9 @@ func (m *DeviceManager) waitHandoff(ctx context.Context, call *handoffCall) erro
 	call.waiters--
 	if call.waiters == 0 && !call.finished {
 		// Do not let a later connection join a request that is being cancelled.
-		maps.DeleteFunc(m.handoffCalls, func(_ handoffKey, c *handoffCall) bool { return c == call })
+		if m.handoffCalls[call.key] == call {
+			delete(m.handoffCalls, call.key)
+		}
 		call.cancel()
 	}
 	m.mu.Unlock()
@@ -410,7 +435,7 @@ func (m *DeviceManager) approveLocked(u *deviceUser, userID int, ip string, call
 	if u.approved == nil {
 		u.approved = make(map[string]deviceApproval)
 	}
-	u.approved[ip] = deviceApproval{limit: call.limit, known: maps.Clone(call.known)}
+	u.approved[ip] = deviceApproval{limit: call.key.limit, known: maps.Clone(call.known)}
 	m.pruneHandoffLocked(u, userID)
 }
 
@@ -418,7 +443,7 @@ func (m *DeviceManager) approveLocked(u *deviceUser, userID int, ip string, call
 // one that returns counts as a newer device.
 func (m *DeviceManager) pruneHandoffLocked(u *deviceUser, userID int) {
 	for _, approval := range u.approved {
-		maps.DeleteFunc(approval.known, func(ip string, _ bool) bool { return !m.global[userID][ip] })
+		maps.DeleteFunc(approval.known, func(ip string, _ bool) bool { return !m.remote[userID][ip] })
 	}
 }
 
@@ -429,8 +454,8 @@ func (m *DeviceManager) handoffCurrentLocked(u *deviceUser, userID int, ip strin
 	if !ok || limit < approval.limit {
 		return false
 	}
-	for existing := range m.global[userID] {
-		if !m.localOnly[deviceKey{userID, existing}] && u.ips[existing] == 0 && !approval.known[existing] {
+	for existing := range m.remote[userID] {
+		if u.ips[existing] == 0 && !approval.known[existing] {
 			return false
 		}
 	}
@@ -449,78 +474,103 @@ func localIPs(u *deviceUser, removed string) []string {
 
 // The admission call may wait for the panel while user limits are updated.
 // A stricter limit needs a new cross-node decision if one is still required.
-func (m *DeviceManager) refreshApprovedLimitLocked(uuid string, limit int, approved *handoffCall) (int, *handoffCall) {
-	if approved == nil || m.limiter == nil {
-		return limit, approved
+func (m *DeviceManager) refreshApprovedLimitLocked(uid int, uuid string, limit int, approved *handoffCall) (int, *handoffCall) {
+	if identity, ok := m.identities[uid]; ok {
+		limit = identity.limit
+	} else if approved != nil && m.limiter != nil {
+		limit, _ = m.limiter.GetDeviceLimitByUUID(uuid)
 	}
-	current, _ := m.limiter.GetDeviceLimitByUUID(uuid)
-	if current > 0 && current < approved.limit {
+	if approved != nil && limit != approved.key.limit {
 		approved = nil
 	}
-	return current, approved
+	return limit, approved
+}
+
+type deviceAdmission struct {
+	local       []string        // held IPs in the proposal, before adding the incoming IP
+	replaced    map[string]bool // IPs to close on admission
+	approved    *handoffCall
+	replacement bool // a new IP is taking a place, as opposed to enforcing a reduced limit
 }
 
 // checkLocked applies local limits first. A panel conflict can be resolved
 // without keeping the manager locked through network I/O.
-//
-// replaced lists the IPs of this node that give up their place to ip. The
-// caller closes their connections when it admits the connection, and leaves
-// them out of what it tells the panel is open here.
-func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int, removed string, approved bool) (replaced []string, closers []func(), kicked bool, err error) {
+func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int, removed string, approved *handoffCall) (deviceAdmission, []func(), bool, error) {
+	var admission deviceAdmission
 	now := m.now()
+	u.setReplacementLimit(limit)
 	if now.Before(u.banUntil) && (limit > 0 || m.pendingBans != nil) {
-		return nil, nil, false, ErrDeviceLimit
+		return admission, nil, false, ErrDeviceLimit
 	}
-	if limit <= 0 {
-		return nil, nil, false, nil
+	// Rebinding an open lease to the same IP only changes its carrier.
+	if limit <= 0 || m.handoff != nil && removed != "" && ip == removed {
+		return admission, nil, false, nil
 	}
-	held := localIPs(u, removed)
+	admission.local = localIPs(u, removed)
 	var local deviceSet
-	for _, existing := range held {
+	for _, existing := range admission.local {
 		local.add(existing)
 	}
 	local.add(ip)
 	if local.count() > limit {
-		replaced = u.replacedBy(held, ip, limit)
-		if replaced == nil || u.replacements(now) >= replacementsMax {
-			return nil, m.banLocked(uid, u, now), true, ErrDeviceLimit
+		admission.replacement = u.ips[ip] == 0
+		replaced := u.replacedBy(admission.local, ip, limit, local)
+		if len(replaced) == 0 {
+			// After a limit decrease, the other family can be over the new
+			// limit. Its addresses cannot be replaced by this connection.
+			if !admission.replacement {
+				return admission, nil, false, nil
+			}
+			return admission, nil, false, ErrDeviceLimit
 		}
+		admission.replaced = make(map[string]bool, len(replaced))
+		for _, victim := range replaced {
+			admission.replaced[victim] = true
+		}
+		admission.local = slices.DeleteFunc(admission.local, func(ip string) bool { return admission.replaced[ip] })
 		local = deviceSet{}
-		for _, existing := range withoutIPs(held, replaced) {
+		for _, existing := range admission.local {
 			local.add(existing)
 		}
 		local.add(ip)
 	}
-	if approved || m.handoffPending || m.globalUpdate.IsZero() || now.Sub(m.globalUpdate) > globalDeviceTTL {
-		return replaced, nil, false, nil
+	if approved != nil && approved.key.owner == u && approved.key.revision == u.admissionRevision && approved.key.local == handoffLocalKey(admission.local) {
+		admission.approved = approved
 	}
-	for existing := range m.global[uid] {
-		if !m.localOnly[deviceKey{uid, existing}] {
+	if !m.handoffPending && !m.globalUpdate.IsZero() && now.Sub(m.globalUpdate) <= globalDeviceTTL {
+		for existing := range m.remote[uid] {
 			local.add(existing)
+			if admission.replacement && admission.approved != nil && existing != ip && !approved.known[existing] {
+				if _, held := slices.BinarySearch(admission.local, existing); !held {
+					admission.approved = nil
+				}
+			}
+		}
+		if local.count() > limit && admission.approved == nil {
+			if m.handoff == nil {
+				return admission, m.banLocked(uid, u, now), true, ErrDeviceLimit
+			}
+			// An already open IP can keep its approval when nothing is replaced.
+			if len(admission.replaced) > 0 || !m.handoffCurrentLocked(u, uid, ip, limit) {
+				return admission, nil, false, ErrDeviceHandoff
+			}
 		}
 	}
-	if local.count() <= limit {
-		return replaced, nil, false, nil
+	// A panel refusal leaves the earlier IP connected and does not count as a
+	// replacement, including when admitting it would have started a ban.
+	if admission.replacement && u.replacements(now) >= replacementsMax {
+		return admission, m.banLocked(uid, u, now), true, ErrDeviceLimit
 	}
-	if m.handoff != nil {
-		if m.handoffCurrentLocked(u, uid, ip, limit) {
-			return replaced, nil, false, nil
-		}
-		return replaced, nil, false, ErrDeviceHandoff
-	}
-	return nil, m.banLocked(uid, u, now), true, ErrDeviceLimit
+	return admission, nil, false, nil
 }
 
-func isIPv6(ip string) bool {
+// countedIPv6 returns the same unzoned IPv6 address used by deviceSet.
+func countedIPv6(ip string) netip.Addr {
 	addr, err := netip.ParseAddr(ip)
-	return err == nil && addr.Unmap().Is6()
-}
-
-func withoutIPs(ips, removed []string) []string {
-	if len(removed) == 0 {
-		return ips
+	if err == nil && addr.Unmap().Is6() {
+		return addr.WithZone("")
 	}
-	return slices.DeleteFunc(slices.Clone(ips), func(ip string) bool { return slices.Contains(removed, ip) })
+	return netip.Addr{}
 }
 
 // replacedBy returns the IPs held on this node that make room for ip: of the
@@ -529,7 +579,17 @@ func withoutIPs(ips, removed []string) []string {
 // device that is gone: one that only receives, a download, can be the one
 // replaced while the connections a phone left behind are newer. Its next
 // connection then replaces those. It returns nil if no IP can make room.
-func (u *deviceUser) replacedBy(held []string, ip string, limit int) []string {
+func (u *deviceUser) replacedBy(held []string, ip string, limit int, local deviceSet) []string {
+	incomingV6 := countedIPv6(ip)
+	v6 := incomingV6.IsValid()
+	same, other := len(local.v4), len(local.v6)
+	if v6 {
+		same, other = other, same
+	}
+	if other > limit {
+		return nil
+	}
+
 	seen := make(map[string]int64, len(held))
 	newest := make(map[string]uint64, len(held))
 	for _, l := range u.conns {
@@ -542,28 +602,54 @@ func (u *deviceUser) replacedBy(held []string, ip string, limit int) []string {
 	for existing, at := range u.uplink {
 		seen[existing] = max(seen[existing], at)
 	}
-	v6 := isIPv6(ip)
 	var candidates []string
+	var ipv6Aliases map[netip.Addr]int
+	if v6 {
+		ipv6Aliases = map[netip.Addr]int{incomingV6: 1}
+	}
 	for _, existing := range held {
-		if existing != ip && isIPv6(existing) == v6 {
-			candidates = append(candidates, existing)
+		addr := countedIPv6(existing)
+		if existing == ip || addr.IsValid() != v6 {
+			continue
+		}
+		candidates = append(candidates, existing)
+		if v6 {
+			ipv6Aliases[addr]++
 		}
 	}
 	// Every order of the map gives the same result.
 	slices.SortFunc(candidates, func(a, b string) int {
 		return cmp.Or(cmp.Compare(seen[a], seen[b]), cmp.Compare(newest[a], newest[b]), cmp.Compare(a, b))
 	})
-	for n := 1; n <= len(candidates); n++ {
-		var rest deviceSet
-		for _, existing := range withoutIPs(held, candidates[:n]) {
-			rest.add(existing)
-		}
-		rest.add(ip)
-		if rest.count() <= limit {
-			return candidates[:n]
+	if !v6 {
+		return candidates[:same-limit]
+	}
+	// A scoped IPv6 address can have several leases under different zones.
+	// Only the last such address to leave frees a counted place.
+	for i, candidate := range candidates {
+		addr := countedIPv6(candidate)
+		ipv6Aliases[addr]--
+		if ipv6Aliases[addr] == 0 {
+			same--
+			if same <= limit {
+				return candidates[:i+1]
+			}
 		}
 	}
 	return nil
+}
+
+func (u *deviceUser) setReplacementLimit(limit int) {
+	if u.replacementLimit != limit {
+		u.replacementLimit = limit
+		u.resetAdmissionEvidence()
+	}
+}
+
+func (u *deviceUser) resetAdmissionEvidence() {
+	u.admissionRevision++
+	u.replacedAt = nil
+	u.approved = nil
 }
 
 // replacements counts the replacements still inside the window.
@@ -579,20 +665,22 @@ func (u *deviceUser) replacements(now time.Time) int {
 
 // replaceLocked closes the connections of the replaced IPs, except the one
 // that is moving to the new IP itself, and records the replacement.
-func (m *DeviceManager) replaceLocked(u *deviceUser, replaced []string, keep *DeviceLease) []func() {
-	if len(replaced) == 0 {
+func (m *DeviceManager) replaceLocked(u *deviceUser, admission deviceAdmission, keep *DeviceLease) []func() {
+	if len(admission.replaced) == 0 {
 		return nil
 	}
 	var closers []func()
 	for _, l := range u.conns {
-		if l != keep && slices.Contains(replaced, l.ip) {
+		if l != keep && admission.replaced[l.ip] {
 			if closer := m.releaseLocked(l); closer != nil {
 				closers = append(closers, closer)
 			}
 		}
 	}
-	now := m.now()
-	u.replacedAt = append(slices.DeleteFunc(u.replacedAt, func(at time.Time) bool { return now.Sub(at) >= replacementWindow }), now)
+	if admission.replacement {
+		now := m.now()
+		u.replacedAt = append(slices.DeleteFunc(u.replacedAt, func(at time.Time) bool { return now.Sub(at) >= replacementWindow }), now)
+	}
 	return closers
 }
 
@@ -637,7 +725,7 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 			continue
 		}
 		delete(m.pendingBans, uid)
-		delete(m.global, uid)
+		delete(m.remote, uid)
 		u.panelBan = true
 		u.banUntil = until
 		closers = append(closers, m.closeUserLocked(u)...)
@@ -729,9 +817,9 @@ func logDeviceKick(uid int, ip string, limit int) {
 		"userID", uid, "ip", ip, "limit", limit)
 }
 
-func logDeviceReplaced(uid int, ip string, replaced []string) {
+func logDeviceReplaced(uid int, ip string, replaced map[string]bool) {
 	nlog.Core().Info("device limit reached, new IP takes the place of an earlier one",
-		"userID", uid, "ip", ip, "replaced", strings.Join(replaced, ","))
+		"userID", uid, "ip", ip, "replaced", strings.Join(slices.Sorted(maps.Keys(replaced)), ","))
 }
 
 // UpdateGlobalDevices installs a panel snapshot. It lives in the state shared by
@@ -740,31 +828,31 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 	m.UpdateDeviceSnapshot(users, nil)
 }
 
-// UpdateDeviceSnapshot installs the admission snapshot and its local-only IPs
-// together. Without source information every global IP may still be remote.
+// UpdateDeviceSnapshot installs the remote addresses for admission. Without
+// source information every reported IP may still be remote. Once published,
+// the per-user sets are immutable so requests can keep the one they checked.
 func (m *DeviceManager) UpdateDeviceSnapshot(users, localOnly map[int][]string) {
-	global := make(map[int]map[string]bool, len(users))
+	remote := make(map[int]map[string]bool, len(users))
 	for uid, ips := range users {
 		set := make(map[string]bool, len(ips))
 		for _, ip := range ips {
 			set[deviceIP(ip)] = true
 		}
-		global[uid] = set
+		remote[uid] = set
 	}
-	local := make(map[deviceKey]bool)
 	for uid, ips := range localOnly {
 		for _, ip := range ips {
-			local[deviceKey{uid, deviceIP(ip)}] = true
+			delete(remote[uid], deviceIP(ip))
 		}
 	}
 	m.mu.Lock()
 	now := m.now()
-	for uid := range global {
+	for uid := range remote {
 		if u := m.users[uid]; u != nil && u.panelBan && now.Before(u.banUntil) {
-			delete(global, uid)
+			delete(remote, uid)
 		}
 	}
-	m.global, m.localOnly, m.globalUpdate = global, local, now
+	m.remote, m.globalUpdate = remote, now
 	for uid, u := range m.users {
 		m.pruneHandoffLocked(u, uid)
 	}
@@ -773,7 +861,7 @@ func (m *DeviceManager) UpdateDeviceSnapshot(users, localOnly map[int][]string) 
 
 func (m *DeviceManager) ClearGlobalDevices() {
 	m.mu.Lock()
-	m.global, m.localOnly, m.globalUpdate = nil, nil, time.Time{}
+	m.remote, m.globalUpdate = nil, time.Time{}
 	m.mu.Unlock()
 }
 
@@ -788,7 +876,7 @@ func (m *DeviceManager) Snapshot() (map[int]map[string]bool, int) {
 	for uid, u := range m.users {
 		if len(u.ips) == 0 {
 			// Replacements still inside their window count towards a ban.
-			if len(u.conns) == 0 && !now.Before(u.banUntil) && u.replacements(now) == 0 {
+			if len(u.conns) == 0 && !now.Before(u.banUntil) && u.replacements(now) == 0 && m.handoffPlaces[uid] == 0 {
 				delete(m.users, uid)
 			}
 			continue
@@ -843,13 +931,20 @@ func (m *DeviceManager) CloseUser(uid int) int {
 // obsolete leases atomically with admission. A newly authenticated UUID must
 // not be closed merely because it shares a user ID with the old credential.
 func (m *DeviceManager) UpdateUsers(current []model.UserSpec) int {
-	uuids := make(map[int]string, len(current))
+	identities := make(map[int]deviceIdentity, len(current))
 	for _, u := range current {
-		uuids[u.ID] = u.UUID
+		identities[u.ID] = deviceIdentity{uuid: u.UUID, limit: u.DeviceLimit}
 	}
 	closed := 0
 	m.mu.Lock()
-	m.identities = uuids
+	for uid, u := range m.users {
+		identity := identities[uid]
+		if previous, existed := m.identities[uid]; existed && previous.uuid != identity.uuid {
+			u.resetAdmissionEvidence()
+		}
+		u.setReplacementLimit(identity.limit)
+	}
+	m.identities = identities
 	var closers []func()
 	for _, l := range m.conns {
 		if !m.identityAllowedLocked(l.userID, l.uuid) {
@@ -869,7 +964,7 @@ func (m *DeviceManager) identityAllowedLocked(uid int, uuid string) bool {
 		return true
 	}
 	current, ok := m.identities[uid]
-	return ok && current == uuid
+	return ok && current.uuid == uuid
 }
 
 // CloseAll closes the leases acquired through this scope only and waits for
@@ -1032,7 +1127,7 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 	}
 	m.mu.Lock()
 	var limits map[string]int
-	if m.limiter != nil {
+	if m.identities == nil && m.limiter != nil {
 		limits = m.limiter.deviceLimits()
 	}
 	globalFresh := !m.globalUpdate.IsZero() && m.now().Sub(m.globalUpdate) <= globalDeviceTTL
@@ -1060,7 +1155,9 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 	for _, l := range returned {
 		u, key := m.users[l.userID], deviceKey{l.userID, l.ip}
 		limit := l.limit
-		if limits != nil {
+		if identity, ok := m.identities[l.userID]; ok {
+			limit = identity.limit
+		} else if limits != nil {
 			limit = limits[l.uuid]
 		}
 		if refused[key] || !m.restoreIPLocked(selected, l, u, limit, globalFresh) {
@@ -1093,10 +1190,8 @@ func (m *DeviceManager) restoreIPLocked(selected map[int]*deviceSet, l *DeviceLe
 			devices.add(ip)
 		}
 		if globalFresh {
-			for ip := range m.global[l.userID] {
-				if !m.localOnly[deviceKey{l.userID, ip}] {
-					devices.add(ip)
-				}
+			for ip := range m.remote[l.userID] {
+				devices.add(ip)
 			}
 		}
 		selected[l.userID] = devices
@@ -1163,6 +1258,7 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 	ip = deviceIP(ip)
 	source = normalizedTCPSource(source)
 	var approved *handoffCall
+	var stopWaiting context.CancelFunc
 	for {
 		m.mu.Lock()
 		if l.closed {
@@ -1173,17 +1269,20 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 			m.mu.Unlock()
 			return ErrUserRevoked
 		}
-		limit, approved = m.refreshApprovedLimitLocked(uuid, limit, approved)
+		limit, approved = m.refreshApprovedLimitLocked(l.userID, uuid, limit, approved)
 		u := m.users[l.userID]
 		oldIP := l.ip
 		if l.away {
 			oldIP = "" // already given up
 		}
-		// On the same IP it is an open connection that goes on.
-		replaced, closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved != nil || m.handoff != nil && ip == oldIP)
+		admission, closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved)
 		if err != nil {
 			if err == ErrDeviceHandoff {
-				call := m.joinHandoffLocked(ctx, l.userID, ip, withoutIPs(localIPs(u, oldIP), replaced), limit)
+				if stopWaiting == nil {
+					ctx, stopWaiting = context.WithTimeout(ctx, handoffAdmissionTimeout)
+					defer stopWaiting()
+				}
+				call := m.joinHandoffLocked(ctx, u, l.userID, ip, admission.local, limit)
 				m.mu.Unlock()
 				if call == nil {
 					return ErrDeviceHandoff
@@ -1201,11 +1300,11 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 			closeDevices(closers)
 			return err
 		}
-		if approved != nil {
-			m.approveLocked(u, l.userID, ip, approved)
+		if admission.approved != nil {
+			m.approveLocked(u, l.userID, ip, admission.approved)
 		}
 		// The lease itself moves to the new IP; the others of a replaced IP end.
-		closers = m.replaceLocked(u, replaced, l)
+		closers = m.replaceLocked(u, admission, l)
 		// Add first: rebinding the only lease to its own IP keeps the approval.
 		u.ips[ip]++
 		u.leaveLocked(l)
@@ -1215,8 +1314,8 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		}
 		l.ip, l.away, l.limit, l.source = ip, false, limit, source
 		m.mu.Unlock()
-		if len(replaced) > 0 {
-			logDeviceReplaced(l.userID, ip, replaced)
+		if len(admission.replaced) > 0 {
+			logDeviceReplaced(l.userID, ip, admission.replaced)
 		}
 		closeDevices(closers)
 		return nil

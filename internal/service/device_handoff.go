@@ -66,8 +66,6 @@ func (s *Service) startDeviceHandoff(ctx context.Context) {
 func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	s.deviceHandoff = cp
 	s.devices.SetDeviceHandoff(func(ctx context.Context, userID int, ip string, local []string) error {
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
 		wokeReviewer := false
 		for {
 			result, err := cp.AdmitDevice(ctx, userID, ip, local)

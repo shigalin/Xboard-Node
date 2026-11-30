@@ -6,7 +6,10 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/cedar2025/xboard-node/internal/model"
 )
 
 func online(m *DeviceManager, uid int) []string {
@@ -173,4 +176,312 @@ func TestReplacementsOutliveTheConnectionsForTheWindow(t *testing.T) {
 	if m.Snapshot(); m.users[1] != nil {
 		t.Fatal("the user was kept after the window")
 	}
+}
+
+func TestThirdReplacementBansOnlyAfterCrossNodeAdmission(t *testing.T) {
+	denied := errors.New("extra slot occupied")
+	for _, rebind := range []bool{false, true} {
+		for _, allowed := range []bool{false, true} {
+			m, _ := testDeviceManager()
+			m.ExpectDeviceBans()
+			mustAcquire(t, m, 1, "192.0.2.1", 1)
+			mustAcquire(t, m, 1, "192.0.2.2", 1)
+			last := mustAcquire(t, m, 1, "192.0.2.1", 1)
+			var carrier *DeviceLease
+			if rebind {
+				carrier = mustAcquire(t, m, 1, "2001:db8::1", 1)
+			}
+			m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
+			calls := 0
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+				calls++
+				if allowed {
+					return nil
+				}
+				return denied
+			})
+			var err error
+			if rebind {
+				err = carrier.Rebind("", "192.0.2.4", 1)
+			} else {
+				_, err = m.Acquire(1, "", "192.0.2.4", 1)
+			}
+			wantErr := denied
+			if allowed {
+				wantErr = ErrDeviceLimit
+			}
+			if calls != 1 || !errors.Is(err, wantErr) || last.closed != allowed || (pendingBans(m) == 1) != allowed {
+				t.Errorf("rebind=%v allowed=%v: calls=%d err=%v closed=%v bans=%d", rebind, allowed, calls, err, last.closed, pendingBans(m))
+			}
+			if rebind && carrier.closed != allowed {
+				t.Errorf("allowed=%v: previous carrier closed=%v", allowed, carrier.closed)
+			}
+		}
+	}
+}
+
+func TestPanelApprovalCannotAuthorizeADifferentReplacement(t *testing.T) {
+	denied := errors.New("different projection exceeds the extra slot")
+	for _, rebind := range []bool{false, true} {
+		for _, activityChanged := range []bool{false, true} {
+			m, _ := testDeviceManager()
+			var calls [][]string
+			var oldest *DeviceLease
+			m.SetDeviceHandoff(func(_ context.Context, _ int, _ string, local []string) error {
+				calls = append(calls, local)
+				if len(calls) == 1 {
+					if activityChanged {
+						oldest.MarkActivity()
+					}
+					return nil
+				}
+				return denied
+			})
+			oldest = mustAcquire(t, m, 1, "192.0.2.1", 2)
+			other := mustAcquire(t, m, 1, "192.0.2.2", 2)
+			var carrier *DeviceLease
+			if rebind {
+				carrier = mustAcquire(t, m, 1, "2001:db8::1", 2)
+			}
+			m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.2", "203.0.113.3"}})
+			var err error
+			if rebind {
+				err = carrier.Rebind("", "198.51.100.4", 2)
+			} else {
+				_, err = m.Acquire(1, "", "198.51.100.4", 2)
+			}
+			if len(calls) == 0 || !slices.Equal(calls[0], []string{"192.0.2.2"}) {
+				t.Fatalf("rebind=%v: initial projection %v", rebind, calls)
+			}
+			if !activityChanged {
+				if len(calls) != 1 || err != nil || !oldest.closed || other.closed {
+					t.Errorf("rebind=%v: unchanged projection %v, result %v", rebind, calls, err)
+				}
+				continue
+			}
+			if len(calls) != 2 || !slices.Equal(calls[1], []string{"192.0.2.1"}) || !errors.Is(err, denied) || oldest.closed || other.closed || pendingBans(m) != 0 {
+				t.Errorf("rebind=%v: changed projection %v, result %v, closed=%v/%v", rebind, calls, err, oldest.closed, other.closed)
+			}
+		}
+	}
+}
+
+func TestNewDeviceLimitStartsASeparateReplacementWindow(t *testing.T) {
+	for _, changedLimits := range [][]int{{2}, {0, 1}, {1}} {
+		m, _ := testDeviceManager()
+		m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		mustAcquire(t, m, 1, "192.0.2.2", 1)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		for _, limit := range changedLimits {
+			m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: limit}})
+		}
+		limit := changedLimits[len(changedLimits)-1]
+		if limit == 2 {
+			mustAcquire(t, m, 1, "192.0.2.2", limit)
+		}
+		_, err := m.Acquire(1, "", "192.0.2.3", limit)
+		if len(changedLimits) == 1 && limit == 1 {
+			if !errors.Is(err, ErrDeviceLimit) {
+				t.Errorf("same limit: third replacement returned %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("limits %v: first replacement under the current limit returned %v", changedLimits, err)
+		}
+	}
+}
+
+func TestUnappliedLimitDoesNotDiscardReplacementHistory(t *testing.T) {
+	m, _ := testDeviceManager()
+	limits := New()
+	m.SetDeviceLimiter(limits)
+	users := []model.UserSpec{{ID: 1, DeviceLimit: 1}}
+	m.UpdateUsers(users)
+	limits.UpdateUsers(users)
+	mustAcquire(t, m, 1, "192.0.2.1", 1)
+	mustAcquire(t, m, 1, "192.0.2.2", 1)
+	mustAcquire(t, m, 1, "192.0.2.1", 1)
+	// The service stages the new limits before asking the kernel to apply them.
+	limits.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 2}})
+	mustAcquire(t, m, 1, "192.0.2.1", 2)
+	limits.UpdateUsers(users) // kernel rejected the update
+	if _, err := m.Acquire(1, "", "192.0.2.3", 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatalf("third replacement after a failed update returned %v", err)
+	}
+}
+
+func TestLimitDowngradeCannotTurnAnOtherFamilyConflictIntoABan(t *testing.T) {
+	m, _ := testDeviceManager()
+	m.ExpectDeviceBans()
+	first := mustAcquire(t, m, 1, "192.0.2.1", 2)
+	second := mustAcquire(t, m, 1, "192.0.2.2", 2)
+	if _, err := m.Acquire(1, "", "2001:db8::1", 1); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatalf("the connection should be refused until there is room: %v", err)
+	}
+	if first.closed || second.closed || pendingBans(m) != 0 {
+		t.Fatalf("a conflict with the other address family closed %v/%v or started a ban", first.closed, second.closed)
+	}
+	first.Release()
+	mustAcquire(t, m, 1, "2001:db8::1", 1)
+}
+
+func TestExistingIPDoesNotSpendAReplacementAfterLimitDrops(t *testing.T) {
+	m, _ := testDeviceManager()
+	first := mustAcquire(t, m, 1, "192.0.2.1", 2)
+	second := mustAcquire(t, m, 1, "192.0.2.2", 2)
+	m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+	m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		return errors.New("existing IP should not need another place")
+	})
+	if err := first.Rebind("", "192.0.2.1", 1); err != nil {
+		t.Fatalf("rebind on an existing IP failed: %v", err)
+	}
+	if first.closed || second.closed {
+		t.Fatal("the same-IP rebind caused a replacement")
+	}
+	if _, err := m.Acquire(1, "", "192.0.2.1", 1); !errors.Is(err, ErrDeviceHandoff) || second.closed {
+		t.Fatalf("a refused cross-node request pruned a local IP: error %v, closed %v", err, second.closed)
+	}
+	m.ClearGlobalDevices()
+	mustAcquire(t, m, 1, "192.0.2.1", 1).Release()
+	if first.closed || !second.closed || m.users[1].replacements(m.now()) != 0 {
+		t.Fatal("reducing the limit should keep the connecting IP without spending a replacement")
+	}
+}
+
+func TestThirdReplacementRechecksStaleApprovalBeforeBanning(t *testing.T) {
+	denied := errors.New("handoff no longer fits")
+	for _, change := range []string{"limit reverted", "new remote IP", "local-only IP became remote"} {
+		t.Run(change, func(t *testing.T) {
+			m, _ := testDeviceManager()
+			m.ExpectDeviceBans()
+			m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+			calls := 0
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+				calls++
+				if calls != 1 {
+					return denied
+				}
+				switch change {
+				case "limit reverted":
+					m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 0}})
+					m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+				case "new remote IP":
+					m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3", "203.0.113.4"}})
+				case "local-only IP became remote":
+					m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}})
+				}
+				return nil
+			})
+			// The first two swaps are local, before the fresh remote snapshot.
+			mustAcquire(t, m, 1, "192.0.2.1", 1)
+			mustAcquire(t, m, 1, "192.0.2.2", 1)
+			last := mustAcquire(t, m, 1, "192.0.2.1", 1)
+			m.UpdateDeviceSnapshot(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}}, map[int][]string{1: {"192.0.2.1"}})
+			_, err := m.Acquire(1, "", "198.51.100.4", 1)
+			if calls != 2 || !errors.Is(err, denied) || last.closed || pendingBans(m) != 0 {
+				t.Fatalf("calls=%d err=%v closed=%v bans=%d", calls, err, last.closed, pendingBans(m))
+			}
+		})
+	}
+}
+
+func TestDevicesKeepTheirPlacesWhenAnEightHourOutageEnds(t *testing.T) {
+	m, now := testDeviceManager()
+	m.ExpectDeviceBans()
+	calls := 0
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		calls++
+		return errors.New("panel denied the additional IP")
+	})
+	one := mustAcquire(t, m, 1, "192.0.2.1", 1)
+	two := mustAcquire(t, m, 2, "192.0.2.2", 2)
+	m.UpdateGlobalDevices(map[int][]string{1: {"198.51.100.1"}, 2: {"198.51.100.2"}})
+	*now = now.Add(8 * time.Hour)
+	mustAcquire(t, m, 1, "192.0.2.1", 1).Release()
+	three := mustAcquire(t, m, 2, "192.0.2.3", 2)
+	if calls != 0 {
+		t.Fatal("an expired snapshot still required the panel")
+	}
+	m.ApplyDeviceBans(map[int]int64{1: now.Add(-7 * time.Hour).UnixMilli()})
+	current := map[int][]string{1: {"192.0.2.1"}, 2: {"192.0.2.2", "192.0.2.3"}}
+	m.UpdateDeviceSnapshot(current, current)
+	mustAcquire(t, m, 1, "192.0.2.1", 1).Release()
+	mustAcquire(t, m, 2, "192.0.2.2", 2).Release()
+	mustAcquire(t, m, 2, "192.0.2.3", 2).Release()
+	if calls != 0 || one.closed || two.closed || three.closed || pendingBans(m) != 0 {
+		t.Fatalf("restoring the panel disturbed existing devices: calls=%d, bans=%d", calls, pendingBans(m))
+	}
+}
+
+func TestHandoffDeadlineDoesNotMoveWhenAnotherWaiterJoins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewDeviceManager(0)
+		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
+		started := make(chan struct{}, 1)
+		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+			started <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		connect := func() <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Acquire(1, "", "192.0.2.2", 1)
+				done <- err
+			}()
+			return done
+		}
+		first := connect()
+		<-started
+		time.Sleep(2 * time.Second)
+		second := connect()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		for _, result := range []<-chan error{first, second} {
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("admission error: %v", err)
+				}
+			default:
+				t.Error("original request outlived its deadline")
+			}
+		}
+		if len(started) != 0 {
+			t.Error("joining an existing handoff started a separate request")
+		}
+	})
+}
+
+func TestReplacementRecheckUsesTheOriginalAdmissionDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewDeviceManager(0)
+		oldest := mustAcquire(t, m, 1, "192.0.2.1", 2)
+		other := mustAcquire(t, m, 1, "192.0.2.2", 2)
+		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.2", "203.0.113.3"}})
+		calls := 0
+		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+			calls++
+			if calls == 1 {
+				time.Sleep(2 * time.Second)
+				// This test measures the retry timer with a simulated clock.
+				oldest.activity.Store(1) // newer than the virtual clock's opening times
+				return nil
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		start := time.Now()
+		_, err := m.Acquire(1, "", "198.51.100.4", 2)
+		synctest.Wait()
+		if calls != 2 || time.Since(start) != 3*time.Second || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("recheck after %v: %d calls, error %v", time.Since(start), calls, err)
+		}
+		if oldest.closed || other.closed {
+			t.Error("an expired recheck replaced a connected device")
+		}
+	})
 }

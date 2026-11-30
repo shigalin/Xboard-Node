@@ -357,7 +357,7 @@ func TestMuxStreamRefusedByThePanelLeavesTheOthersOpen(t *testing.T) {
 		for _, refusal := range []string{"deny", "timeout"} {
 			t.Run(kind+" "+refusal, func(t *testing.T) {
 				ld, ctx := liveTestDispatcher(t)
-				user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
+				user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111", DeviceLimit: 1}
 				ld.SetDeviceLimitFunc(nil, map[int]string{1: user.UUID})
 				ld.devices.UpdateUsers([]model.UserSpec{user})
 				memUser, err := toMemoryUser("vless", &model.NodeSpec{}, user)
