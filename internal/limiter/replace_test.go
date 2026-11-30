@@ -361,7 +361,7 @@ func TestExistingIPDoesNotSpendAReplacementAfterLimitDrops(t *testing.T) {
 
 func TestThirdReplacementRechecksStaleApprovalBeforeBanning(t *testing.T) {
 	denied := errors.New("handoff no longer fits")
-	for _, change := range []string{"limit reverted", "new remote IP", "local-only IP became remote"} {
+	for _, change := range []string{"limit reverted", "new remote IP", "local-only IP became remote", "known remote IP left and returned"} {
 		t.Run(change, func(t *testing.T) {
 			m, _ := testDeviceManager()
 			m.ExpectDeviceBans()
@@ -378,6 +378,9 @@ func TestThirdReplacementRechecksStaleApprovalBeforeBanning(t *testing.T) {
 					m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
 				case "new remote IP":
 					m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3", "203.0.113.4"}})
+				case "known remote IP left and returned":
+					m.UpdateGlobalDevices(map[int][]string{1: {}})
+					m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
 				case "local-only IP became remote":
 					m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}})
 				}
@@ -597,5 +600,146 @@ func TestOneDeviceTooManyIsABan(t *testing.T) {
 				t.Fatalf("limit %d: %v, %d bans", limit, err, pendingBans(m))
 			}
 		}
+	}
+}
+
+// Closing IPs that exceed a reduced limit takes an answer about the current
+// remote IPs as well, although it does not count as a replacement.
+func TestPruningAfterALimitDropRechecksTheRemoteIPs(t *testing.T) {
+	for _, rebind := range []bool{false, true} {
+		for _, change := range []string{"none", "new remote IP", "remote IP left and returned"} {
+			t.Run(fmt.Sprintf("rebind %v, %s", rebind, change), func(t *testing.T) {
+				m, _ := testDeviceManager()
+				m.ExpectDeviceBans()
+				m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 2}})
+				first := mustAcquire(t, m, 1, "192.0.2.1", 2)
+				second := mustAcquire(t, m, 1, "192.0.2.2", 2)
+				carrier := mustAcquire(t, m, 1, "2001:db8::1", 2)
+				m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+				m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
+				denied := errors.New("handoff no longer fits")
+				calls := 0
+				m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+					calls++
+					if calls != 1 {
+						return denied
+					}
+					switch change {
+					case "new remote IP":
+						m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3", "203.0.113.4"}})
+					case "remote IP left and returned":
+						m.UpdateGlobalDevices(map[int][]string{1: {}})
+						m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
+					}
+					return nil
+				})
+				var err error
+				if rebind {
+					err = carrier.Rebind("", "192.0.2.1", 1)
+				} else {
+					_, err = m.Acquire(1, "", "192.0.2.1", 1)
+				}
+				if change == "none" {
+					if calls != 1 || err != nil || first.closed || !second.closed {
+						t.Fatalf("calls=%d err=%v closed=%v/%v", calls, err, first.closed, second.closed)
+					}
+					return
+				}
+				if calls != 2 || !errors.Is(err, denied) || first.closed || second.closed || carrier.closed || pendingBans(m) != 0 {
+					t.Fatalf("calls=%d err=%v closed=%v/%v/%v bans=%d", calls, err, first.closed, second.closed, carrier.closed, pendingBans(m))
+				}
+			})
+		}
+	}
+}
+
+// An IP is the same one as before if every snapshot listed it, also across the
+// loss of the WebSocket, and a newer one if a snapshot or a ban left it out.
+func TestApprovalFollowsRemoteIPsFromSnapshotToSnapshot(t *testing.T) {
+	remote := map[int][]string{1: {"203.0.113.3"}}
+	for _, test := range []struct {
+		name   string
+		change func(*DeviceManager)
+		asks   bool
+	}{
+		{"same", func(m *DeviceManager) { m.UpdateGlobalDevices(remote) }, false},
+		{"WebSocket lost", func(m *DeviceManager) { m.ClearGlobalDevices(); m.UpdateGlobalDevices(remote) }, false},
+		{"other user banned", func(m *DeviceManager) {
+			m.ApplyDeviceBans(map[int]int64{2: m.now().Add(time.Minute).UnixMilli()})
+			m.UpdateGlobalDevices(remote)
+		}, false},
+		{"left", func(m *DeviceManager) { m.UpdateGlobalDevices(nil); m.UpdateGlobalDevices(remote) }, true},
+		{"left while the WebSocket was lost", func(m *DeviceManager) {
+			m.ClearGlobalDevices()
+			m.UpdateGlobalDevices(nil)
+			m.UpdateGlobalDevices(remote)
+		}, true},
+		{"another one", func(m *DeviceManager) { m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.4"}}) }, true},
+	} {
+		m, _ := testDeviceManager()
+		m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}, 2: {"203.0.113.9"}})
+		calls := 0
+		m.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		if calls != 1 {
+			t.Fatalf("%s: %d requests before the change", test.name, calls)
+		}
+		test.change(m)
+		mustAcquire(t, m, 1, "192.0.2.1", 1)
+		if asked := calls == 2; asked != test.asks {
+			t.Errorf("%s: asked again %v", test.name, asked)
+		}
+	}
+}
+
+// The newcomer can use several nodes at once. Another node reporting it during
+// the wait is not another device, so the answer still counts.
+func TestReplacementApprovalCoversTheNewcomerOnOtherNodes(t *testing.T) {
+	m, _ := testDeviceManager()
+	earlier := mustAcquire(t, m, 1, "192.0.2.1", 1)
+	m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
+	calls := 0
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+		if calls++; calls > 1 {
+			return errors.New("asked again")
+		}
+		m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3", "198.51.100.2"}})
+		return nil
+	})
+	mustAcquire(t, m, 1, "198.51.100.2", 1)
+	if calls != 1 || !earlier.closed {
+		t.Fatalf("%d requests, earlier IP closed %v", calls, earlier.closed)
+	}
+}
+
+// A ban removes the account from the published snapshot while the next one is
+// being prepared from it. The race detector watches both.
+func TestDeviceBansLeavePublishedSnapshotsAlone(t *testing.T) {
+	m := NewDeviceManager(0)
+	users := make(map[int][]string)
+	for uid := 1; uid <= 200; uid++ {
+		users[uid] = []string{fmt.Sprintf("192.0.2.%d", uid)}
+	}
+	m.UpdateGlobalDevices(users)
+	published := m.remote
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			m.UpdateGlobalDevices(users)
+		}
+	}()
+	until := time.Now().Add(time.Hour).UnixMilli()
+	for uid := 1; uid <= 200; uid += 2 {
+		m.ApplyDeviceBans(map[int]int64{uid: until, uid + 1: until})
+	}
+	<-done
+	if len(published) != 200 {
+		t.Fatalf("a published snapshot lost %d accounts", 200-len(published))
+	}
+	m.UpdateGlobalDevices(users)
+	if len(m.remote) != 0 {
+		t.Fatalf("%d banned accounts are listed", len(m.remote))
 	}
 }
