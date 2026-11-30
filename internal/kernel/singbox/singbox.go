@@ -856,7 +856,7 @@ func (s *SingBox) ClearGlobalDevices() {
 
 // ─── User management (non-disruptive) ───────────────────────────────────────
 
-// AddUsers hot-swaps users into running inbounds. Zero connection disruption.
+// AddUsers applies additions and property changes from an add delta.
 func (s *SingBox) AddUsers(users []model.UserSpec) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -868,27 +868,25 @@ func (s *SingBox) AddUsers(users []model.UserSpec) (int, error) {
 		return 0, fmt.Errorf("listeners released")
 	}
 
-	existing := make(map[int]struct{}, len(s.users))
-	for _, u := range s.users {
-		existing[u.ID] = struct{}{}
-	}
-	var toAdd []model.UserSpec
-	for _, u := range users {
-		if _, dup := existing[u.ID]; !dup {
-			toAdd = append(toAdd, u)
-		}
-	}
-	if len(toAdd) == 0 {
+	if len(users) == 0 {
 		return 0, nil
 	}
-
-	merged := append(append([]model.UserSpec{}, s.users...), toAdd...)
-	if err := s.reloadInboundsLocked(merged); err != nil {
-		return 0, err
+	merged := make([]model.UserSpec, len(s.users), len(s.users)+len(users))
+	copy(merged, s.users)
+	index := make(map[int]int, len(merged))
+	for i, u := range merged {
+		index[u.ID] = i
 	}
-	s.devices.UpdateUsers(merged)
-	s.users = merged
-	return len(toAdd), nil
+	for _, u := range users {
+		if i, exists := index[u.ID]; exists {
+			merged[i] = u
+		} else {
+			index[u.ID] = len(merged)
+			merged = append(merged, u)
+		}
+	}
+	added, _, err := s.updateUsersLocked(merged)
+	return added, err
 }
 
 // RemoveUsers hot-swaps users out of running inbounds. Zero connection disruption
@@ -940,7 +938,12 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 	if s.released {
 		return 0, 0, fmt.Errorf("listeners released")
 	}
+	return s.updateUsersLocked(users)
+}
 
+// updateUsersLocked publishes the new identities and limits only after any
+// required inbound update succeeds. The caller must hold s.mu.
+func (s *SingBox) updateUsersLocked(users []model.UserSpec) (added, removed int, err error) {
 	toAdd, toRemove := kernel.UserDiff(s.users, users)
 	added, removed = len(toAdd), len(toRemove)
 
