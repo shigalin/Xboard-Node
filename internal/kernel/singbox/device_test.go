@@ -163,7 +163,7 @@ func TestListenersNoticeClientsThatAreGone(t *testing.T) {
 		{Protocol: "snell", Version: 5, PSKMode: "user", ServerPort: 1080, ShadowTLSServer: "example.com"},
 	} {
 		inbound := buildInbounds(nc, nil, kernel.TLSCert{})[0]
-		if inbound["listen_port"] != 1080 || inbound["tcp_keep_alive"] != "30s" || inbound["tcp_keep_alive_interval"] != "10s" {
+		if inbound["listen_port"] != 1080 || inbound["tcp_keep_alive"] != "30s" || inbound["tcp_keep_alive_interval"] != "10s" || inbound["tcp_keep_alive_count"] != 27 {
 			t.Fatalf("%s: listen options = %v", nc.Protocol, inbound)
 		}
 	}

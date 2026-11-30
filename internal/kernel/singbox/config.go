@@ -462,6 +462,8 @@ func listen(tag string, port int) M {
 		"listen_port":             port,
 		"tcp_keep_alive":          limiter.TCPKeepAliveIdle.String(),
 		"tcp_keep_alive_interval": limiter.TCPKeepAliveInterval.String(),
+		// Enough probes to leave closing to the limiter.
+		"tcp_keep_alive_count": int((limiter.PeerGone - limiter.TCPKeepAliveIdle) / limiter.TCPKeepAliveInterval),
 	}
 }
 
