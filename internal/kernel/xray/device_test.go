@@ -47,6 +47,37 @@ func TestXrayConfiguresSharedAdmissionBeforeStart(t *testing.T) {
 	waitWriter(t, raw)
 }
 
+func TestXrayDrainingDispatcherUsesCurrentUnlimitedLimit(t *testing.T) {
+	x := New(config.KernelConfig{Type: "xray"})
+	limits := limiter.New()
+	users := []model.UserSpec{{ID: 1, UUID: "uuid-1", DeviceLimit: 1}}
+	limits.UpdateUsers(users)
+	x.SetDeviceLimitFunc(limits.GetDeviceLimitByUUID)
+	draining := newTestDispatcher()
+	x.attachDispatcher(draining)
+	x.configureDispatcher(draining, users)
+	first, _, _, err := draining.acquire(userContext(1, "192.0.2.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	users = []model.UserSpec{{ID: 1, UUID: "uuid-1"}}
+	limits.UpdateUsers(users)
+	current := newTestDispatcher()
+	x.attachDispatcher(current)
+	x.configureDispatcher(current, users)
+	second, _, _, err := current.acquire(userContext(1, "198.51.100.2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Release()
+	next, _, _, err := draining.acquire(userContext(1, "192.0.2.1"))
+	if err != nil {
+		t.Fatalf("new stream on the draining instance after removing the limit: %v", err)
+	}
+	next.Release()
+}
+
 func TestXrayGlobalStateAndForceCloseAdapters(t *testing.T) {
 	x := New(config.KernelConfig{Type: "xray"})
 	ld := newTestDispatcher()

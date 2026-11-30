@@ -92,9 +92,7 @@ func (d *LimitDispatcher) identity(ctx context.Context) (uid int, credential, ip
 	}
 	credential = uuid
 	if fn != nil && uuid != "" {
-		if l, ok := fn(uuid); ok {
-			limit = l
-		}
+		limit, _ = fn(uuid)
 	}
 	ip = si.Source.Address.IP().String()
 	return
