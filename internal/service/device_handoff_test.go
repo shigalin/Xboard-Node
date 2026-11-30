@@ -649,7 +649,7 @@ func TestDeviceProbeReadsConnectionsOnce(t *testing.T) {
 		lease.SetSource(source)
 		s.probeDeviceHandoffs(context.Background(), test.probe, make(map[deviceAnswer]time.Time))
 		s.deviceAnswers.Wait()
-		if ips, _, _ := s.devices.ObserveUser(1, nil); reads != test.reads || (len(ips) == 0) != (test.reads > 0) {
+		if ips, _, _, _ := s.devices.ObserveUser(1, nil); reads != test.reads || (len(ips) == 0) != (test.reads > 0) {
 			t.Errorf("%s: %d reads, open IPs %v", name, reads, ips)
 		}
 		// The answer says what is left after that.

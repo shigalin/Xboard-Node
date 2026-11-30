@@ -286,13 +286,13 @@ func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceH
 	answers := make([]panel.DeviceHandoffAnswer, 0, len(checks))
 	for _, check := range checks {
 		sequence := s.nextDeviceSequence()
-		ips, idle, live := s.devices.ObserveUser(check.UserID, peers)
+		ips, idle, live, proxyLive := s.devices.ObserveUser(check.UserID, peers)
 		active := make([]panel.DeviceUplink, 0, len(idle))
 		for ip, since := range idle {
 			active = append(active, panel.DeviceUplink{IP: ip, IdleMS: since.Milliseconds()})
 		}
 		answers = append(answers, panel.DeviceHandoffAnswer{
-			ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live,
+			ID: check.ID, UserID: check.UserID, Sequence: sequence, IPs: ips, Active: active, Live: live, ProxyLive: proxyLive,
 		})
 	}
 	// Reading takes time as well.

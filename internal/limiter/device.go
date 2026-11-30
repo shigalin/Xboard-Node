@@ -816,7 +816,7 @@ func (m *DeviceManager) CloseGone(peers TCPPeers) {
 	m.mu.Lock()
 	var closers []func()
 	for _, l := range m.conns {
-		if peer, known := peers[l.source]; known && peer.gone() {
+		if peer, known := peers.peer(l.source); known && peer.gone() {
 			if closer := m.releaseLocked(l); closer != nil {
 				closers = append(closers, closer)
 			}
@@ -829,9 +829,10 @@ func (m *DeviceManager) CloseGone(peers TCPPeers) {
 // ObserveUser reads the open IPs directly rather than using the reporting
 // tracker, with the time since each last sent client data. An IP that has sent
 // none is absent from idle. live lists the IPs whose clients are known to be
-// connected, whether or not they send anything. Without peers nothing is known
-// about the clients.
-func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, idle map[string]time.Duration, live []string) {
+// connected, whether or not they send anything. proxyLive is the subset with a
+// connection through a listener that handles PROXY headers. Without peers
+// nothing is known about the clients.
+func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, idle map[string]time.Duration, live, proxyLive []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ips, idle, live = []string{}, make(map[string]time.Duration), []string{}
@@ -840,10 +841,17 @@ func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, i
 		return
 	}
 	seen := make(map[string]bool)
+	proxySeen := make(map[string]bool)
 	for _, l := range u.conns {
-		if peer, known := peers[l.source]; known && peer.connected() && !seen[l.ip] {
-			seen[l.ip] = true
-			live = append(live, l.ip)
+		if peer, known := peers.peer(l.source); known && peer.connected() {
+			if !seen[l.ip] {
+				seen[l.ip] = true
+				live = append(live, l.ip)
+			}
+			if l.source.ProxyHeaders && !proxySeen[l.ip] {
+				proxySeen[l.ip] = true
+				proxyLive = append(proxyLive, l.ip)
+			}
 		}
 	}
 	ips = localIPs(u, "")

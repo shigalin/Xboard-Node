@@ -38,6 +38,8 @@ type DeviceHandoffAnswer struct {
 	Active   []DeviceUplink `json:"active"`
 	// Open IPs whose clients are known to be connected, sending or not.
 	Live []string `json:"live"`
+	// Live IPs from listeners that handle PROXY headers.
+	ProxyLive []string `json:"proxy_live,omitempty"`
 }
 
 type DeviceHandoffDecision struct {

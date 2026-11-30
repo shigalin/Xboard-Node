@@ -112,18 +112,18 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 
 	_, tcpDown := tcp.UnwrapWriter()
 	tcpDown[0](1)
-	if _, active, _ := tracker.devices.ObserveUser(1, nil); len(active) != 0 {
+	if _, active, _, _ := tracker.devices.ObserveUser(1, nil); len(active) != 0 {
 		t.Fatalf("downlink was counted as client activity: %v", active)
 	}
 
 	_, tcpUp := tcp.UnwrapReader()
 	tcpUp[0](1)
-	if _, active, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
+	if _, active, _, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
 		t.Fatalf("TCP client activity was missed: %v", active)
 	}
 	tcp.Close()
 
-	if _, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{
+	if _, _, live, _ := tracker.devices.ObserveUser(1, limiter.TCPPeers{
 		tcpSource("192.0.2.1:4000"): {}, tcpSource("192.0.2.1:4001"): {},
 	}); len(live) != 0 {
 		t.Fatalf("session was tied to another connection: %v", live)
@@ -142,14 +142,14 @@ func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 			defer tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil).Close()
 		}
 		peers := limiter.TCPPeers{{Port: 443, Client: metadata.Source.AddrPort()}: {}}
-		if _, _, live := tracker.devices.ObserveUser(1, peers); !slices.Equal(live, []string{"192.0.2.1"}) {
+		if _, _, live, _ := tracker.devices.ObserveUser(1, peers); !slices.Equal(live, []string{"192.0.2.1"}) {
 			t.Fatalf("packet=%v: session was not tied to its client's connection: %v", packet, live)
 		}
 	}
 
 	_, udpUp := udp.UnwrapPacketReader()
 	udpUp[0](1)
-	if _, active, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
+	if _, active, _, _ := tracker.devices.ObserveUser(1, nil); !slices.Equal(slices.Collect(maps.Keys(active)), []string{"192.0.2.1"}) {
 		t.Fatalf("UDP client activity was missed: %v", active)
 	}
 }
@@ -191,7 +191,7 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 				tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
 			}
 			source := limiter.TCPSource{Port: 443, Client: metadata.Source.AddrPort()}
-			_, _, live := tracker.devices.ObserveUser(1, limiter.TCPPeers{source: {}})
+			_, _, live, _ := tracker.devices.ObserveUser(1, limiter.TCPPeers{source: {}})
 			if tied := len(live) == 1; tied != want[i] {
 				t.Errorf("%s, packet=%v: tied to the client's TCP connection = %v", inbound, packet, tied)
 			}

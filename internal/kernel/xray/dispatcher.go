@@ -69,6 +69,7 @@ type LimitDispatcher struct {
 	mu              sync.RWMutex
 	devices         *limiter.DeviceManager
 	directTCP       bool // set before the instance starts
+	proxyHeaders    bool // set from the generated inbound before the instance starts
 	emailToUID      map[string]int
 	deviceLimits    map[string]int
 	uuidByUID       map[int]string
@@ -122,7 +123,10 @@ func (d *LimitDispatcher) clientSource(ctx context.Context) limiter.TCPSource {
 		return limiter.TCPSource{}
 	}
 	addr, _ := netip.AddrFromSlice(inbound.Source.Address.IP())
-	return limiter.TCPSource{Port: inbound.Local.Port.Value(), Client: netip.AddrPortFrom(addr, inbound.Source.Port.Value())}
+	return limiter.TCPSource{
+		Port: inbound.Local.Port.Value(), Client: netip.AddrPortFrom(addr, inbound.Source.Port.Value()),
+		ProxyHeaders: d.proxyHeaders,
+	}
 }
 
 func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {

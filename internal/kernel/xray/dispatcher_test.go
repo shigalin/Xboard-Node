@@ -416,7 +416,7 @@ func TestLinksOpenBeforeHandoffRecordUplinkAfterwards(t *testing.T) {
 			}
 			recorded := func() bool {
 				test.send(t, link)
-				_, idle, _ := d.devices.ObserveUser(1, nil)
+				_, idle, _, _ := d.devices.ObserveUser(1, nil)
 				return len(idle) == 1
 			}
 			if recorded() {

@@ -17,8 +17,9 @@ const (
 // TCPSource identifies a TCP connection by the node's port and the client end.
 // The zero value is a session that does not run over a known one.
 type TCPSource struct {
-	Port   uint16
-	Client netip.AddrPort
+	Port         uint16
+	Client       netip.AddrPort
+	ProxyHeaders bool // listener metadata, not part of the socket's identity
 }
 
 // TCPPeers holds what the kernel knows about the clients of established TCP
@@ -26,6 +27,12 @@ type TCPSource struct {
 // UDP protocol has no connection here under its own address, so nothing is
 // known about it.
 type TCPPeers map[TCPSource]TCPPeer
+
+func (p TCPPeers) peer(source TCPSource) (TCPPeer, bool) {
+	source.ProxyHeaders = false
+	peer, ok := p[source]
+	return peer, ok
+}
 
 type TCPPeer struct {
 	Silent     time.Duration // since the client last acknowledged anything

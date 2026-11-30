@@ -284,7 +284,7 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	source := func(ip string) limiter.TCPPeers {
 		return limiter.TCPPeers{{Port: 443, Client: netip.AddrPortFrom(netip.MustParseAddr(ip), 12345)}: {}}
 	}
-	_, active, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.1"))
+	_, active, live, _ := ld.devices.ObserveUser(u1.ID, source("1.1.1.1"))
 	if !slices.Equal(live, []string{"1.1.1.1"}) {
 		t.Fatalf("session was not tied to its client's connection: %v", live)
 	}
@@ -339,10 +339,10 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 		t.Fatalf("owner downlink frame missing buffered reply: %q", rawDown.String())
 	}
 
-	if _, _, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.1")); len(live) != 0 {
+	if _, _, live, _ := ld.devices.ObserveUser(u1.ID, source("1.1.1.1")); len(live) != 0 {
 		t.Fatalf("rebound session still follows its earlier connection: %v", live)
 	}
-	if _, _, live := ld.devices.ObserveUser(u1.ID, source("1.1.1.2")); !slices.Equal(live, []string{"1.1.1.2"}) {
+	if _, _, live, _ := ld.devices.ObserveUser(u1.ID, source("1.1.1.2")); !slices.Equal(live, []string{"1.1.1.2"}) {
 		t.Fatalf("rebound session does not follow its new connection: %v", live)
 	}
 	ips, count = ld.GetConnectionState()

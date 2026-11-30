@@ -410,7 +410,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 			t.Fatalf("incorrect handoff: %d %s %v", uid, ip, local)
 		}
 		// A review must be able to snapshot current leases during admission.
-		ips, active, _ := manager.ObserveUser(uid, nil)
+		ips, active, _, _ := manager.ObserveUser(uid, nil)
 		if len(ips) != 1 || ips[0] != "192.0.2.1" || len(active) != 1 {
 			t.Fatalf("old lease was disturbed during review: %v, %v", ips, active)
 		}
@@ -431,7 +431,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 	if err := lease.Rebind("", "198.51.100.2", 1); err != nil {
 		t.Fatal(err)
 	}
-	ips, active, _ := manager.ObserveUser(1, nil)
+	ips, active, _, _ := manager.ObserveUser(1, nil)
 	if len(ips) != 1 || ips[0] != "198.51.100.2" || len(active) != 0 {
 		t.Fatalf("rebind inherited previous IP activity: %v, %v", ips, active)
 	}
@@ -744,7 +744,7 @@ func TestObserveUserKeepsUplinkWhileTheIPIsOpen(t *testing.T) {
 	manager := NewDeviceManager(0)
 	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
 	idle := func() map[string]time.Duration {
-		_, idle, _ := manager.ObserveUser(1, nil)
+		_, idle, _, _ := manager.ObserveUser(1, nil)
 		return idle
 	}
 	first := mustAcquire(t, manager, 1, "192.0.2.1", 2)
@@ -822,7 +822,8 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	_, elsewhere := open("192.0.2.2", "192.0.2.2:1000")
 	_, quiet := open("192.0.2.3", "[::ffff:192.0.2.3]:1000")
 	open("192.0.2.5", "192.0.2.5:1000")
-	open("192.0.2.5", "192.0.2.5:1001")
+	aware, closed := open("192.0.2.5", "192.0.2.5:1001")
+	aware.SetSource(TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.5:1001"), ProxyHeaders: true})
 	_, unprobed := open("192.0.2.4", "192.0.2.4:1000")
 	_, oneMissed := open("192.0.2.4", "192.0.2.4:1001")
 	peers := TCPPeers{
@@ -837,11 +838,20 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	}
 	manager.CloseGone(nil)
 	manager.CloseGone(peers)
-	ips, _, live := manager.ObserveUser(1, peers)
+	ips, _, live, proxyLive := manager.ObserveUser(1, peers)
 	slices.Sort(live)
 	answered := []string{"192.0.2.3", "192.0.2.5"}
 	if len(ips) != 5 || !slices.Equal(live, answered) {
 		t.Fatalf("open %v, live %v; want only the clients that answered", ips, live)
+	}
+	if !slices.Equal(proxyLive, []string{"192.0.2.5"}) {
+		t.Fatalf("which clients used a PROXY listener: %v", proxyLive)
+	}
+	peers[at("192.0.2.5:1001")] = silent(time.Hour, 5)
+	manager.CloseGone(peers)
+	_, _, live, proxyLive = manager.ObserveUser(1, peers)
+	if !isClosed(closed) || !slices.Contains(live, "192.0.2.5") || len(proxyLive) != 0 {
+		t.Fatalf("after PROXY carrier died: live %v, proxy live %v", live, proxyLive)
 	}
 	for _, closed := range []chan struct{}{unknown, elsewhere, quiet, unprobed, oneMissed} {
 		if isClosed(closed) {
@@ -855,7 +865,7 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 		state.Ambiguous = true
 		peers[at("192.0.2.4:1001")] = state
 		manager.CloseGone(peers)
-		if _, _, live := manager.ObserveUser(1, peers); slices.Contains(live, "192.0.2.4") || isClosed(oneMissed) {
+		if _, _, live, _ := manager.ObserveUser(1, peers); slices.Contains(live, "192.0.2.4") || isClosed(oneMissed) {
 			t.Fatalf("%+v was judged: live %v", state, live)
 		}
 	}
@@ -864,21 +874,21 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	// another of its connections still holds it open.
 	peers[at("192.0.2.4:1001")] = silent(PeerStale+time.Millisecond, 2)
 	manager.CloseGone(peers)
-	ips, _, _ = manager.ObserveUser(1, peers)
+	ips, _, _, _ = manager.ObserveUser(1, peers)
 	if !isClosed(oneMissed) || isClosed(unprobed) || !slices.Contains(ips, "192.0.2.4") {
 		t.Fatalf("open %v after one of two connections died", ips)
 	}
 	peers[at("192.0.2.4:1000")] = silent(time.Minute, 2)
 	manager.CloseGone(peers)
-	ips, _, live = manager.ObserveUser(1, peers)
+	ips, _, live, _ = manager.ObserveUser(1, peers)
 	slices.Sort(live)
 	if !isClosed(unprobed) || slices.Contains(ips, "192.0.2.4") || !slices.Equal(live, answered) {
 		t.Fatalf("open %v, live %v after the client died", ips, live)
 	}
-	if _, _, live := manager.ObserveUser(1, nil); len(live) != 0 {
+	if _, _, live, _ := manager.ObserveUser(1, nil); len(live) != 0 {
 		t.Fatalf("live %v without any knowledge of the clients", live)
 	}
-	if ips, _, live := manager.ObserveUser(2, peers); len(ips) != 0 || len(live) != 0 {
+	if ips, _, live, _ := manager.ObserveUser(2, peers); len(ips) != 0 || len(live) != 0 {
 		t.Fatalf("unknown user: %v %v", ips, live)
 	}
 }
@@ -1073,7 +1083,7 @@ func TestDeviceHandoffRebindBeyondTheRequestLimitIsRefused(t *testing.T) {
 			t.Fatalf("rebind %d: %v", i, err)
 		}
 	}
-	if ips, _, _ := manager.ObserveUser(1, nil); !slices.Equal(ips, []string{"192.0.2.1"}) {
+	if ips, _, _, _ := manager.ObserveUser(1, nil); !slices.Equal(ips, []string{"192.0.2.1"}) {
 		t.Fatalf("the lease moved to %v", ips)
 	}
 }

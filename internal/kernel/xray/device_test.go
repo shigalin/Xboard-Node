@@ -155,3 +155,35 @@ func TestSourcesAreOnlyKnownOnPlainTCPTransports(t *testing.T) {
 		x.Stop()
 	}
 }
+
+func TestXrayReportsProxyHeaderSupportFromTheRunningListener(t *testing.T) {
+	for _, test := range []struct {
+		protocol string
+		settings map[string]any
+		want     bool
+	}{
+		{"vmess", nil, false},
+		{"vmess", map[string]any{"acceptProxyProtocol": true}, true},
+		{"vmess", map[string]any{"proxyProtocolTrustedIPs": []string{"192.0.2.100/32"}}, true},
+		{"vmess", map[string]any{"acceptProxyProtocol": "false"}, false},
+		{"socks", map[string]any{"acceptProxyProtocol": true}, false}, // not applied to this listener
+	} {
+		x := New(config.KernelConfig{Type: "xray", LogLevel: "error"})
+		port := testTCPListener(t)
+		number := port.Addr().(*stdnet.TCPAddr).Port
+		port.Close()
+		node := &model.NodeSpec{Protocol: test.protocol, Network: "tcp", ListenIP: "127.0.0.1", ServerPort: number,
+			NetworkSettings: test.settings}
+		if err := x.Start(node, []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}, kernel.TLSCert{}); err != nil {
+			t.Fatal(err)
+		}
+		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
+			Source: net.TCPDestination(net.ParseAddress("192.0.2.1"), 5000), Local: net.TCPDestination(net.AnyIP, net.Port(number)),
+		})
+		source := x.limitDispatcher.clientSource(ctx)
+		x.Stop()
+		if source.ProxyHeaders != test.want {
+			t.Errorf("%s %v: source = %v, want PROXY headers %v", test.protocol, test.settings, source, test.want)
+		}
+	}
+}

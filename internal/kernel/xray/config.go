@@ -668,6 +668,20 @@ func applyStreamSettings(base M, nc *model.NodeSpec, tc kernel.TLSCert) {
 	base["streamSettings"] = ss
 }
 
+// The generated inbounds are panel-managed. A connection from a draining
+// instance keeps the flags of the listener that accepted it.
+func inboundUsesProxyHeaders(cfg M) bool {
+	inbounds, _ := cfg["inbounds"].([]M)
+	if len(inbounds) == 0 {
+		return false
+	}
+	stream, _ := inbounds[0]["streamSettings"].(M)
+	socket, _ := stream["sockopt"].(M)
+	accept, _ := socket["acceptProxyProtocol"].(bool)
+	trusted, _ := socket["proxyProtocolTrustedIPs"].([]string)
+	return accept || len(trusted) > 0
+}
+
 func buildRealitySettings(nc *model.NodeSpec) M {
 	reality := M{"show": false}
 
