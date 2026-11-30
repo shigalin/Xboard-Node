@@ -26,7 +26,8 @@ type Event struct {
 	Users        []model.UserSpec
 	DeltaAction  string
 	DeltaUsers   []model.UserSpec
-	DeviceUsers  map[int][]string
+	Devices      panel.DevicesResponse
+	FetchDevices bool
 	DeviceReview bool
 	DeviceBans   map[int]int64 // user ID -> Unix milliseconds
 }
@@ -49,7 +50,7 @@ type Bootstrap struct {
 	Push               PushClient
 	Config             *model.NodeSpec
 	Users              []model.UserSpec
-	DeviceUsers        map[int][]string
+	Devices            panel.DevicesResponse
 	Mailbox            *NodeMailbox
 	// RetryHandshake is set if the node starts without the panel's handshake.
 	// It returns the fields that the handshake provides.
@@ -57,9 +58,9 @@ type Bootstrap struct {
 }
 
 type Snapshot struct {
-	Config      *model.NodeSpec
-	Users       []model.UserSpec
-	DeviceUsers map[int][]string
+	Config  *model.NodeSpec
+	Users   []model.UserSpec
+	Devices panel.DevicesResponse
 	// CurrentConfig is the config the panel serves when Config is nil: the
 	// body behind an HTTP 304, a config from a partial poll, or a body that
 	// failed validation. Nil when the source cannot tell.
@@ -102,7 +103,7 @@ type Source interface {
 // state. It is intentionally optional so standalone and third-party control
 // planes do not need to implement an endpoint they cannot use.
 type DeviceSnapshotSource interface {
-	FetchDevices(ctx context.Context) (map[int][]string, error)
+	FetchDevices(ctx context.Context) (panel.DevicesResponse, error)
 }
 
 // UserRefetcher makes the next poll return the panel's full user list even if

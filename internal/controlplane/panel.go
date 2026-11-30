@@ -71,7 +71,7 @@ func (p *PanelControlPlane) Initial(ctx context.Context, metricsFn func() map[st
 		return Bootstrap{}, fmt.Errorf("initial config normalize: %w", err)
 	}
 	bootstrap.Users = model.UserSpecsFromPanel(users)
-	bootstrap.DeviceUsers, err = p.client.GetDevices()
+	bootstrap.Devices, err = p.client.GetDevices(ctx)
 	if err != nil {
 		return Bootstrap{}, fmt.Errorf("initial devices fetch: %w", err)
 	}
@@ -120,13 +120,8 @@ func pollPanel(ctx context.Context, client *panel.Client, kcfg config.KernelConf
 
 func (p *PanelControlPlane) ForgetUserETag() { p.client.ForgetUserETag() }
 
-func (p *PanelControlPlane) FetchDevices(ctx context.Context) (map[int][]string, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-	return p.client.GetDevices()
+func (p *PanelControlPlane) FetchDevices(ctx context.Context) (panel.DevicesResponse, error) {
+	return p.client.GetDevices(ctx)
 }
 
 func (p *PanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {
@@ -218,7 +213,10 @@ func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{
 }
 
 func TranslateWSEvent(event panel.WSEvent, kcfg config.KernelConfig) (Event, error) {
-	translated := Event{Type: EventType(event.Type), DeltaAction: event.DeltaAction, DeviceUsers: event.DeviceUsers, DeviceBans: event.DeviceBans, DeviceReview: event.DeviceReview}
+	translated := Event{
+		Type: EventType(event.Type), DeltaAction: event.DeltaAction, Devices: event.Devices,
+		FetchDevices: event.FetchDevices, DeviceBans: event.DeviceBans, DeviceReview: event.DeviceReview,
+	}
 	if event.Config != nil {
 		var err error
 		translated.Config, _, err = resolveConfig(event.Config, kcfg)

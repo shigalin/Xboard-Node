@@ -79,6 +79,7 @@ type deviceState struct {
 	users          map[int]*deviceUser
 	conns          map[string]*DeviceLease
 	global         map[int]map[string]bool
+	localOnly      map[deviceKey]bool // reported by this node alone, from the same snapshot as global
 	globalUpdate   time.Time
 	cooldown       time.Duration
 	identities     map[int]string // nil until the first successful user update
@@ -92,7 +93,7 @@ type deviceState struct {
 	handoffCalls   map[handoffKey]*handoffCall
 	handoffPlaces  map[int]int // user ID => places taken
 	recordActivity atomic.Bool
-	limit          func(uuid string) (int, bool) // nil outside the service
+	limiter        *Limiter // nil outside the service
 }
 
 // DeviceManager owns online IP admission and connection lifetimes for one node.
@@ -170,22 +171,41 @@ type deviceSet struct {
 }
 
 func (s *deviceSet) add(ip string) {
+	s.tryAdd(ip, 0)
+}
+
+// tryAdd leaves the set intact if including this address would exceed limit.
+// A nonpositive limit permits any number of devices.
+func (s *deviceSet) tryAdd(ip string, limit int) bool {
+	if limit > 0 && s.count() > limit {
+		return false
+	}
 	addr, err := netip.ParseAddr(ip)
 	if err == nil {
 		addr = addr.Unmap()
 		ip = addr.String()
 	}
 	if err == nil && addr.Is6() {
+		addr = addr.WithZone("")
+		if limit > 0 && len(s.v6) == limit {
+			_, exists := s.v6[addr]
+			return exists
+		}
 		if s.v6 == nil {
 			s.v6 = make(map[netip.Addr]struct{})
 		}
-		s.v6[addr.WithZone("")] = struct{}{}
-		return
+		s.v6[addr] = struct{}{}
+		return true
+	}
+	if limit > 0 && len(s.v4) == limit {
+		_, exists := s.v4[ip]
+		return exists
 	}
 	if s.v4 == nil {
 		s.v4 = make(map[string]struct{})
 	}
 	s.v4[ip] = struct{}{}
+	return true
 }
 
 func (s *deviceSet) count() int {
@@ -209,11 +229,11 @@ func (m *DeviceManager) SetDeviceHandoff(resolve func(context.Context, int, stri
 	m.mu.Unlock()
 }
 
-// SetDeviceLimit installs the lookup of the current limits. Without it, a
+// SetDeviceLimiter installs the source of the current limits. Without it, a
 // connection whose client returns is judged by the limit it was opened with.
-func (m *DeviceManager) SetDeviceLimit(limit func(uuid string) (int, bool)) {
+func (m *DeviceManager) SetDeviceLimiter(limiter *Limiter) {
 	m.mu.Lock()
-	m.limit = limit
+	m.limiter = limiter
 	m.mu.Unlock()
 }
 
@@ -562,6 +582,12 @@ func logDeviceKick(uid int, ip string, limit int) {
 // UpdateGlobalDevices installs a panel snapshot. It lives in the state shared by
 // every scope, so a kernel restart keeps it with its original freshness.
 func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
+	m.UpdateDeviceSnapshot(users, nil)
+}
+
+// UpdateDeviceSnapshot installs the admission snapshot and its local-only IPs
+// together. Without source information every global IP may still be remote.
+func (m *DeviceManager) UpdateDeviceSnapshot(users, localOnly map[int][]string) {
 	global := make(map[int]map[string]bool, len(users))
 	for uid, ips := range users {
 		set := make(map[string]bool, len(ips))
@@ -570,6 +596,12 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 		}
 		global[uid] = set
 	}
+	local := make(map[deviceKey]bool)
+	for uid, ips := range localOnly {
+		for _, ip := range ips {
+			local[deviceKey{uid, deviceIP(ip)}] = true
+		}
+	}
 	m.mu.Lock()
 	now := m.now()
 	for uid := range global {
@@ -577,7 +609,7 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 			delete(global, uid)
 		}
 	}
-	m.global, m.globalUpdate = global, now
+	m.global, m.localOnly, m.globalUpdate = global, local, now
 	for uid, u := range m.users {
 		m.pruneHandoffLocked(u, uid)
 	}
@@ -586,7 +618,7 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 
 func (m *DeviceManager) ClearGlobalDevices() {
 	m.mu.Lock()
-	m.global, m.globalUpdate = nil, time.Time{}
+	m.global, m.localOnly, m.globalUpdate = nil, nil, time.Time{}
 	m.mu.Unlock()
 }
 
@@ -842,6 +874,11 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 		return
 	}
 	m.mu.Lock()
+	var limits map[string]int
+	if m.limiter != nil {
+		limits = m.limiter.deviceLimits()
+	}
+	globalFresh := !m.globalUpdate.IsZero() && m.now().Sub(m.globalUpdate) <= globalDeviceTTL
 	var closers []func()
 	var returned []*DeviceLease
 	for _, l := range m.conns {
@@ -861,10 +898,15 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 	// Only after every client that left did so, and the newest first, so that the
 	// result does not depend on the order of the connections.
 	slices.SortFunc(returned, func(a, b *DeviceLease) int { return cmp.Compare(b.number, a.number) })
+	selected := make(map[int]*deviceSet)
 	refused := make(map[deviceKey]bool) // a place taken here is not given up again below
 	for _, l := range returned {
 		u, key := m.users[l.userID], deviceKey{l.userID, l.ip}
-		if refused[key] || !m.fitsLocked(u, l) {
+		limit := l.limit
+		if limits != nil {
+			limit = limits[l.uuid]
+		}
+		if refused[key] || !m.restoreIPLocked(selected, l, u, limit, globalFresh) {
 			refused[key] = true
 			if closer := m.releaseLocked(l); closer != nil {
 				closers = append(closers, closer)
@@ -878,36 +920,31 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 	closeDevices(closers)
 }
 
-// fitsLocked reports whether the lease's IP fits the limit, like checkLocked but
-// without asking the panel or starting a ban.
-func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
-	limit := l.limit
-	if m.limit != nil {
-		limit, _ = m.limit(l.uuid) // can have changed since
-	}
-	if limit <= 0 || u.ips[l.ip] > 0 {
+// restoreIPLocked uses the live local set and the snapshot's remote addresses.
+// It builds the union once per returning user, then adds each accepted IP.
+func (m *DeviceManager) restoreIPLocked(selected map[int]*deviceSet, l *DeviceLease, u *deviceUser, limit int, globalFresh bool) bool {
+	if u.ips[l.ip] > 0 {
 		return true
 	}
-	away := make(map[string]bool)
-	for _, other := range u.conns {
-		if other.away {
-			away[other.ip] = true
+	devices := selected[l.userID]
+	if devices == nil {
+		if limit <= 0 {
+			return true
 		}
-	}
-	var devices deviceSet
-	devices.add(l.ip)
-	for ip := range u.ips {
-		devices.add(ip)
-	}
-	if !m.globalUpdate.IsZero() && m.now().Sub(m.globalUpdate) <= globalDeviceTTL {
-		for ip := range m.global[l.userID] {
-			// The snapshot can still list a client that left this node.
-			if !away[ip] {
-				devices.add(ip)
+		devices = new(deviceSet)
+		for ip := range u.ips {
+			devices.add(ip)
+		}
+		if globalFresh {
+			for ip := range m.global[l.userID] {
+				if !m.localOnly[deviceKey{l.userID, ip}] {
+					devices.add(ip)
+				}
 			}
 		}
+		selected[l.userID] = devices
 	}
-	return devices.count() <= limit
+	return devices.tryAdd(l.ip, limit)
 }
 
 // ObserveUser reads the open IPs directly rather than using the reporting

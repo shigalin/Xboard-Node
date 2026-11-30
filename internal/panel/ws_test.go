@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -334,8 +335,24 @@ func TestWSClientReceivesDeviceBansWithoutReplacingIPSnapshot(t *testing.T) {
 	if len(received) != 1 || received[0].NodeID != 2 || received[0].DeviceBans[42] != deadline {
 		t.Fatalf("incorrect device ban event: %+v", received)
 	}
-	if received[0].DeviceUsers != nil {
+	if received[0].Devices.Users != nil || received[0].Devices.LocalOnly != nil {
 		t.Fatal("a ban push was decoded as an empty online IP snapshot")
+	}
+	ws.handleMessage(wsMessage{
+		Event: WSEventSyncDevices,
+		Data:  json.RawMessage(`{"node_id":2,"users":{"42":["192.0.2.1","198.51.100.2"]},"local_only":{"42":["192.0.2.1"]}}`),
+	})
+	if len(received) != 2 || received[1].NodeID != 2 || len(received[1].Devices.Users[42]) != 2 ||
+		!slices.Equal(received[1].Devices.LocalOnly[42], []string{"192.0.2.1"}) {
+		t.Fatalf("incorrect device snapshot: %+v", received)
+	}
+	ws.handleMessage(wsMessage{Event: WSEventSyncDevices, Data: json.RawMessage(`{"users":[],"node_id":2}`)})
+	if len(received) != 3 || received[2].Devices.Users == nil || len(received[2].Devices.Users) != 0 || received[2].Devices.LocalOnly != nil {
+		t.Fatalf("incorrect legacy empty snapshot: %+v", received)
+	}
+	ws.handleMessage(wsMessage{Event: WSEventSyncDevices, Data: json.RawMessage(`{"node_id":2,"fetch_devices":true}`)})
+	if len(received) != 4 || received[3].NodeID != 2 || !received[3].FetchDevices || received[3].Devices.Users != nil {
+		t.Fatalf("incorrect REST fallback request: %+v", received)
 	}
 }
 

@@ -79,7 +79,7 @@ func (p *MachinePanelControlPlane) Initial(
 		return Bootstrap{}, fmt.Errorf("machine initial config normalize: %w", err)
 	}
 	bootstrap.Users = model.UserSpecsFromPanel(users)
-	bootstrap.DeviceUsers, err = p.client.GetDevices()
+	bootstrap.Devices, err = p.client.GetDevices(ctx)
 	if err != nil {
 		return Bootstrap{}, fmt.Errorf("machine initial devices: %w", err)
 	}
@@ -114,13 +114,8 @@ func (p *MachinePanelControlPlane) Poll(ctx context.Context) (Snapshot, error) {
 	return pollPanel(ctx, p.client, p.kcfg)
 }
 
-func (p *MachinePanelControlPlane) FetchDevices(ctx context.Context) (map[int][]string, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-	return p.client.GetDevices()
+func (p *MachinePanelControlPlane) FetchDevices(ctx context.Context) (panel.DevicesResponse, error) {
+	return p.client.GetDevices(ctx)
 }
 
 func (p *MachinePanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {

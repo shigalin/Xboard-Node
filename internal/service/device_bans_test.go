@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -336,5 +337,65 @@ func TestReturningClientIsJudgedByTheLimitOfTheLastUserUpdate(t *testing.T) {
 				t.Errorf("limit %d, then %d: kept", test.before, test.after)
 			}
 		}
+	}
+}
+
+func TestLargeWebSocketSnapshotFetchesIPAndSourceTogether(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/server/devices" || r.URL.Query().Get("device_sources_v1") != "1" {
+			http.NotFound(w, r)
+			return
+		}
+		if reads.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			// Before the new hint the same IP was also reported remotely.
+			json.NewEncoder(w).Encode(panel.DevicesResponse{Users: map[int][]string{42: {"198.51.100.2"}}})
+			return
+		}
+		json.NewEncoder(w).Encode(panel.DevicesResponse{
+			Users: map[int][]string{42: {"198.51.100.2"}}, LocalOnly: map[int][]string{42: {"198.51.100.2"}},
+		})
+	}))
+	defer server.Close()
+	cfg := &config.Config{Panel: config.PanelConfig{URL: server.URL, NodeID: 1}}
+	s := NewWithControlPlane(cfg, controlplane.NewPanelControlPlane(cfg.Panel, cfg.WS, cfg.Kernel))
+	lease, err := s.devices.Acquire(42, "u", "192.0.2.1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+	lease.SetSource(peer)
+	s.devices.UpdatePeers(limiter.TCPPeers{peer: {Silent: time.Minute, Unanswered: 3}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	hint := controlplane.Event{Type: controlplane.EventSyncDevices, FetchDevices: true}
+	s.handleWSEvent(ctx, hint)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no initial REST request")
+	}
+	s.handleWSEvent(ctx, hint)
+	close(release)
+	for range 2 {
+		select {
+		case result := <-s.deviceSnapshotResults:
+			s.applyGlobalDevices(result.devices)
+		case <-ctx.Done():
+			t.Fatal("hint received during a REST request did not refresh the snapshot")
+		}
+	}
+	peers := limiter.TCPPeers{peer: {}}
+	s.devices.UpdatePeers(peers)
+	if ips, _, _, _ := s.devices.ObserveUser(42, peers); len(ips) != 1 || ips[0] != "192.0.2.1" {
+		t.Fatalf("local-only stale IP kept the returning client out: %v", ips)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/monitor"
 	"github.com/cedar2025/xboard-node/internal/nlog"
+	"github.com/cedar2025/xboard-node/internal/panel"
 	"github.com/cedar2025/xboard-node/internal/tracker"
 )
 
@@ -112,13 +113,16 @@ type Service struct {
 	deviceBackoff              apiBackoff // backoff for REST device-report failures
 
 	// Active flags prevent overlapping goroutines for each independent report.
-	pushActive              atomic.Bool
-	devicePushActive        atomic.Bool
-	deviceFetchActive       atomic.Bool
-	deviceFetchPending      atomic.Bool
-	pendingDeviceWSRevision atomic.Uint64
-	nextDeviceFetchAt       atomic.Int64
-	pullActive              atomic.Bool
+	pushActive        atomic.Bool
+	devicePushActive  atomic.Bool
+	nextDeviceFetchAt atomic.Int64
+	pullActive        atomic.Bool
+	// The worker completing a REST device read and requests for a follow-up
+	// update these together so a refresh cannot be lost as the worker exits.
+	deviceFetchMu           sync.Mutex
+	deviceFetchActive       bool
+	deviceFetchPending      context.Context
+	pendingDeviceWSRevision uint64
 	// deviceSequence is shared by REST and WS reports. New panels reserve a
 	// process-specific block; old panels fall back to a wall-clock seed.
 	deviceSequence atomic.Int64
@@ -169,7 +173,7 @@ type pullResult struct {
 	wsUserRevision      uint64
 	wsDeviceRevision    uint64
 	deviceFetchRevision uint64
-	deviceUsers         map[int][]string
+	devices             panel.DevicesResponse
 	// currentConfig is what the panel serves, even when this poll cannot apply it.
 	currentConfig    *model.NodeSpec
 	currentConfigErr error
@@ -178,7 +182,7 @@ type pullResult struct {
 }
 
 type deviceSnapshotResult struct {
-	users               map[int][]string
+	devices             panel.DevicesResponse
 	wsDeviceRevision    uint64
 	deviceFetchRevision uint64
 }
@@ -406,6 +410,9 @@ func (s *Service) Run(ctx context.Context) error {
 			s.handleCertificateResult(ctx, result)
 
 		case <-s.deviceReportDone:
+			// Fence pre-report REST reads using the current transport revision.
+			// A WebSocket snapshot may have arrived while the report was in flight.
+			s.refreshGlobalDevicesAsync(ctx, s.wsDeviceRevision, true, true)
 			if s.deviceWSResyncPending.Swap(false) {
 				s.reportDevices(ctx)
 			}
@@ -414,7 +421,7 @@ func (s *Service) Run(ctx context.Context) error {
 			if result.wsDeviceRevision == s.wsDeviceRevision &&
 				result.deviceFetchRevision >= s.deviceFetchFloor.Load() &&
 				result.deviceFetchRevision > s.appliedDeviceFetchRevision {
-				s.applyGlobalDevices(result.users)
+				s.applyGlobalDevices(result.devices)
 				s.appliedDeviceFetchRevision = result.deviceFetchRevision
 			} else {
 				nlog.Core().Debug("discarding stale REST device snapshot")
@@ -443,7 +450,7 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	// Register speed limit lookup with kernel unconditionally (before push/poll branch).
 	s.kernel.SetSpeedLimitFunc(s.speedTracker.GetLimiter)
 	s.kernel.SetDeviceLimitFunc(s.limiter.GetDeviceLimitByUUID)
-	s.devices.SetDeviceLimit(s.limiter.GetDeviceLimitByUUID)
+	s.devices.SetDeviceLimiter(s.limiter)
 
 	bootstrap, err := s.source.Initial(ctx, s.wsMetrics, s.wsEvents, s.wsStatusCh)
 	if err != nil {
@@ -451,8 +458,8 @@ func (s *Service) initialSetup(ctx context.Context) error {
 	}
 	s.applyHandshake(bootstrap)
 	s.retryHandshake = bootstrap.RetryHandshake
-	if bootstrap.DeviceUsers != nil {
-		s.applyGlobalDevices(bootstrap.DeviceUsers)
+	if bootstrap.Devices.Users != nil {
+		s.applyGlobalDevices(bootstrap.Devices)
 	}
 	if syncer, ok := s.source.(controlplane.DeviceBanSync); ok {
 		banCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -610,8 +617,11 @@ func (s *Service) applyMachineMailboxState(ctx context.Context, state controlpla
 		// stopped. Try the active config with the newly staged list.
 		s.ensureRunning()
 	}
-	if state.HasDevices || len(state.DeviceBans) > 0 || state.DeviceReview {
-		s.handleWSEvent(ctx, controlplane.Event{Type: controlplane.EventSyncDevices, DeviceUsers: state.DeviceUsers, DeviceBans: state.DeviceBans, DeviceReview: state.DeviceReview})
+	if state.HasDevices || state.FetchDevices || len(state.DeviceBans) > 0 || state.DeviceReview {
+		s.handleWSEvent(ctx, controlplane.Event{
+			Type: controlplane.EventSyncDevices, Devices: state.Devices, FetchDevices: state.FetchDevices,
+			DeviceBans: state.DeviceBans, DeviceReview: state.DeviceReview,
+		})
 	}
 	if state.NeedsReconcile {
 		s.requestWSResync(ctx, "machine_mailbox_reconcile")
@@ -804,9 +814,12 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 		}
 		s.devices.ApplyDeviceBans(event.DeviceBans)
 		// Sync global device state
-		if event.DeviceUsers != nil {
+		if event.Devices.Users != nil {
 			s.wsDeviceRevision++
-			s.applyGlobalDevices(event.DeviceUsers)
+			s.applyGlobalDevices(event.Devices)
+		}
+		if event.FetchDevices {
+			s.refreshGlobalDevicesAsync(ctx, s.wsDeviceRevision, false, true)
 		}
 
 	default:
@@ -869,7 +882,7 @@ func (s *Service) pullViaAPIAsync(ctx context.Context) {
 			wsUserRevision:      currentWSUserRevision,
 			wsDeviceRevision:    currentWSDeviceRevision,
 			deviceFetchRevision: currentDeviceFetchRevision,
-			deviceUsers:         snapshot.DeviceUsers,
+			devices:             snapshot.Devices,
 			wsConfigRevision:    currentWSConfigRevision,
 			currentConfig:       snapshot.CurrentConfig,
 			currentConfigErr:    snapshot.CurrentConfigErr,
@@ -897,11 +910,11 @@ func (s *Service) pullViaAPIAsync(ctx context.Context) {
 // applyPullResult processes the result of an async pullViaAPI on the main goroutine.
 func (s *Service) applyPullResult(ctx context.Context, result pullResult) {
 	s.wsResyncPending.Store(false)
-	if result.deviceUsers != nil {
+	if result.devices.Users != nil {
 		if result.wsDeviceRevision == s.wsDeviceRevision &&
 			result.deviceFetchRevision >= s.deviceFetchFloor.Load() &&
 			result.deviceFetchRevision > s.appliedDeviceFetchRevision {
-			s.applyGlobalDevices(result.deviceUsers)
+			s.applyGlobalDevices(result.devices)
 			s.appliedDeviceFetchRevision = result.deviceFetchRevision
 		} else {
 			nlog.Core().Debug("discarding stale polled devices")
@@ -1087,8 +1100,8 @@ func (s *Service) userUpdateFailed(prevUsers []model.UserSpec, prevHash string) 
 	nlog.Core().Warn("user update not applied; re-reading users from the panel on the next poll")
 }
 
-func (s *Service) applyGlobalDevices(users map[int][]string) {
-	s.kernel.UpdateGlobalDevices(users)
+func (s *Service) applyGlobalDevices(devices panel.DevicesResponse) {
+	s.devices.UpdateDeviceSnapshot(devices.Users, devices.LocalOnly)
 }
 
 // startKernel starts (or restarts) the kernel with the given config/users and
@@ -1430,8 +1443,6 @@ func (s *Service) pushAliveReportAsync(fullSnapshot bool) bool {
 		s.devicePushActive.Store(false)
 		return false
 	}
-	wsDeviceRevision := s.wsDeviceRevision
-
 	go func() {
 		defer func() {
 			s.devicePushActive.Store(false)
@@ -1440,10 +1451,6 @@ func (s *Service) pushAliveReportAsync(fullSnapshot bool) bool {
 			default:
 			}
 		}()
-		// Global-device reads run on every REST device tick, including failed
-		// or skipped delta cycles. When a report is sent, start the read only
-		// after its response so this node cannot re-apply its pre-report state.
-		defer s.refreshGlobalDevicesAsync(context.Background(), wsDeviceRevision, true, true)
 		if err := s.sink.ReportAlive(aliveIPs, sequence, fullSnapshot); err != nil {
 			nlog.Core().Warn("failed to push device report", "error", err)
 			if fullSnapshot {
@@ -1470,7 +1477,7 @@ func (s *Service) refreshGlobalDevicesAsync(
 	force bool,
 ) {
 	deviceSource, ok := s.source.(controlplane.DeviceSnapshotSource)
-	if !ok {
+	if !ok || ctx.Err() != nil {
 		return
 	}
 	now := time.Now()
@@ -1500,36 +1507,44 @@ func (s *Service) refreshGlobalDevicesAsync(
 			}
 		}
 	}
-	s.pendingDeviceWSRevision.Store(wsDeviceRevision)
-	if !s.deviceFetchActive.CompareAndSwap(false, true) {
-		s.deviceFetchPending.Store(true)
+	s.deviceFetchMu.Lock()
+	if s.deviceFetchActive {
+		if s.deviceFetchPending == nil || wsDeviceRevision >= s.pendingDeviceWSRevision {
+			s.deviceFetchPending, s.pendingDeviceWSRevision = ctx, wsDeviceRevision
+		}
+		s.deviceFetchMu.Unlock()
 		return
 	}
+	s.deviceFetchActive = true
+	s.deviceFetchMu.Unlock()
 
 	go func() {
 		defer func() {
-			s.deviceFetchActive.Store(false)
-			if s.deviceFetchPending.Swap(false) {
+			s.deviceFetchMu.Lock()
+			pending, revision := s.deviceFetchPending, s.pendingDeviceWSRevision
+			s.deviceFetchActive, s.deviceFetchPending, s.pendingDeviceWSRevision = false, nil, 0
+			s.deviceFetchMu.Unlock()
+			if pending != nil {
 				s.refreshGlobalDevicesAsync(
-					context.Background(),
-					s.pendingDeviceWSRevision.Load(),
+					pending,
+					revision,
 					false,
 					true,
 				)
 			}
 		}()
-		users, err := deviceSource.FetchDevices(ctx)
+		devices, err := deviceSource.FetchDevices(ctx)
 		if err != nil {
 			s.nextDeviceFetchAt.Store(time.Now().Add(globalDeviceRetryInterval).UnixNano())
 			nlog.Core().Warn("failed to refresh global devices", "error", err)
 			return
 		}
 		s.nextDeviceFetchAt.Store(time.Now().Add(globalDeviceRefreshInterval).UnixNano())
-		if users == nil {
+		if devices.Users == nil {
 			return
 		}
 		result := deviceSnapshotResult{
-			users:               users,
+			devices:             devices,
 			wsDeviceRevision:    wsDeviceRevision,
 			deviceFetchRevision: deviceFetchRevision,
 		}

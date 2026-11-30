@@ -10,6 +10,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
 func TestNodeMailboxLatestStateAndNotifyCollapse(t *testing.T) {
@@ -62,15 +63,29 @@ func TestNodeMailboxFullUsersOverwriteAndDeltaBeforeBaseline(t *testing.T) {
 
 func TestNodeMailboxDevicesLatestWins(t *testing.T) {
 	mb := NewNodeMailbox()
-	mb.Apply(Event{Type: EventSyncDevices, DeviceUsers: map[int][]string{1: {"1.1.1.1"}}})
-	mb.Apply(Event{Type: EventSyncDevices, DeviceUsers: map[int][]string{1: {"2.2.2.2"}}})
+	mb.Apply(Event{Type: EventSyncDevices, Devices: panel.DevicesResponse{
+		Users: map[int][]string{1: {"192.0.2.1"}}, LocalOnly: map[int][]string{1: {"192.0.2.1"}},
+	}})
+	latest := panel.DevicesResponse{Users: map[int][]string{1: {"198.51.100.2"}}, LocalOnly: map[int][]string{}}
+	mb.Apply(Event{Type: EventSyncDevices, Devices: latest})
+	mb.Apply(Event{Type: EventSyncDevices, DeviceReview: true})
 	mb.MarkReady()
 	state := mb.DrainIfReady(nil)
 	if !state.HasDevices {
 		t.Fatal("expected devices state")
 	}
-	if got := state.DeviceUsers[1][0]; got != "2.2.2.2" {
-		t.Fatalf("unexpected device state: %v", state.DeviceUsers)
+	if !reflect.DeepEqual(state.Devices, latest) {
+		t.Fatalf("unexpected device state: %v", state.Devices)
+	}
+	mb.Apply(Event{Type: EventSyncDevices, FetchDevices: true})
+	mb.Apply(Event{Type: EventSyncDevices, DeviceReview: true})
+	if next := mb.DrainIfReady(nil); !next.FetchDevices || next.HasDevices || !next.DeviceReview {
+		t.Fatalf("incorrect REST fallback state: %+v", next)
+	}
+	mb.Apply(Event{Type: EventSyncDevices, FetchDevices: true})
+	mb.Apply(Event{Type: EventSyncDevices, Devices: latest})
+	if next := mb.DrainIfReady(nil); next.FetchDevices || !reflect.DeepEqual(next.Devices, latest) {
+		t.Fatalf("new snapshot did not supersede REST fallback: %+v", next)
 	}
 }
 
@@ -171,7 +186,7 @@ func TestNodeMailboxCoalescesDeviceBansIndependentlyFromIPSnapshots(t *testing.T
 	mb := NewNodeMailbox()
 	mb.Apply(Event{Type: EventSyncDevices, DeviceBans: map[int]int64{1: 200, 2: 150}})
 	mb.Apply(Event{Type: EventSyncDevices, DeviceBans: map[int]int64{1: 100, 3: 300}})
-	mb.Apply(Event{Type: EventSyncDevices, DeviceUsers: map[int][]string{1: {"192.0.2.1"}}})
+	mb.Apply(Event{Type: EventSyncDevices, Devices: panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.1"}}}})
 	mb.MarkReady()
 	state := mb.DrainIfReady(nil)
 	if !state.HasDevices || len(state.DeviceBans) != 3 || state.DeviceBans[1] != 200 ||

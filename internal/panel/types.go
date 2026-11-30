@@ -84,7 +84,8 @@ type MachineBaseConfig struct {
 }
 
 type DevicesResponse struct {
-	Users map[int][]string `json:"users"`
+	Users     map[int][]string `json:"users"`
+	LocalOnly map[int][]string `json:"local_only"` // IPs known only from the receiving node
 }
 
 // NodeConfig is the response from GET /api/v1/server/UniProxy/config

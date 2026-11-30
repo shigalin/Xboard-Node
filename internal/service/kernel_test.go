@@ -519,7 +519,7 @@ func TestKernelSwitchRestoresPreviousListenerAfterSamePortStartFailure(t *testin
 
 func (p *kernelTestControlPlane) Initial(context.Context, func() map[string]interface{}, chan<- controlplane.Event, chan<- controlplane.StatusChange) (controlplane.Bootstrap, error) {
 	node, err := model.NodeSpecFromPanelValidated(&p.node, p.kcfg)
-	return controlplane.Bootstrap{Config: node, Users: p.users, DeviceUsers: map[int][]string{1: {"192.0.2.1"}}}, err
+	return controlplane.Bootstrap{Config: node, Users: p.users, Devices: panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.1"}}}}, err
 }
 
 func (p *kernelTestControlPlane) Poll(context.Context) (controlplane.Snapshot, error) {

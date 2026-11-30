@@ -330,28 +330,28 @@ func (c *Client) GetUsers() ([]User, error) {
 }
 
 // GetDevices fetches the global device IP sets for users available on this node.
-func (c *Client) GetDevices() (map[int][]string, error) {
-	resp, err := c.doRequest("GET", "/api/v2/server/devices", nil, "")
+func (c *Client) GetDevices(ctx context.Context) (DevicesResponse, error) {
+	resp, err := c.doRequestContext(ctx, "GET", "/api/v2/server/devices?device_sources_v1=1", nil, "")
 	if err != nil {
-		return nil, fmt.Errorf("get devices: %w", err)
+		return DevicesResponse{}, fmt.Errorf("get devices: %w", err)
 	}
 	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil // panel version predates the REST global-device endpoint
+		return DevicesResponse{}, nil // panel version predates the REST global-device endpoint
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		return DevicesResponse{}, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	var devices DevicesResponse
 	if err := json.NewDecoder(resp.Body).Decode(&devices); err != nil {
-		return nil, fmt.Errorf("decode devices: %w", err)
+		return DevicesResponse{}, fmt.Errorf("decode devices: %w", err)
 	}
 	if devices.Users == nil {
 		devices.Users = map[int][]string{}
 	}
-	return devices.Users, nil
+	return devices, nil
 }
 
 // legacyDeviceBanDuration is what a legacy panel assumes nodes' bans last.
@@ -607,7 +607,11 @@ func (c *Client) doRequestContext(ctx context.Context, method, path string, body
 
 	var bodyReader io.Reader
 	if method == "GET" {
-		fullURL += "?" + c.authQuery().Encode()
+		separator := "?"
+		if strings.Contains(path, "?") {
+			separator = "&"
+		}
+		fullURL += separator + c.authQuery().Encode()
 	} else if body != nil {
 		bodyReader = bytes.NewReader(body)
 	} else {

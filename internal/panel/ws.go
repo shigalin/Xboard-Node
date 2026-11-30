@@ -33,7 +33,8 @@ type WSEvent struct {
 	DeltaUsers  []User // users affected by the delta
 
 	// Device sync fields
-	DeviceUsers  map[int][]string // userID -> IPs (for sync.devices)
+	Devices      DevicesResponse
+	FetchDevices bool // a full snapshot must be read over REST
 	DeviceReview bool
 	DeviceBans   map[int]int64 // userID -> Unix milliseconds (for sync.devices)
 	NodeID       int
@@ -76,11 +77,12 @@ type syncUserDeltaPayload struct {
 
 // syncDevicesPayload carries global device state from panel.
 type syncDevicesPayload struct {
-	Users     map[int][]string `json:"users"`
-	Bans      map[int]int64    `json:"device_bans"`
-	Review    bool             `json:"device_review"`
-	Timestamp int64            `json:"timestamp"`
-	NodeID    int              `json:"node_id"`
+	DevicesResponse `json:",squash"`
+	FetchDevices    bool          `json:"fetch_devices"`
+	Bans            map[int]int64 `json:"device_bans"`
+	Review          bool          `json:"device_review"`
+	Timestamp       int64         `json:"timestamp"`
+	NodeID          int           `json:"node_id"`
 }
 
 // syncNodesPayload carries the updated node list for a machine.
@@ -222,6 +224,7 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 	}
 	q := u.Query()
 	q.Set("token", w.token)
+	q.Set("device_sources_v1", "1")
 	if w.cfg.MachineID > 0 {
 		q.Set("machine_id", strconv.Itoa(w.cfg.MachineID))
 	} else {
@@ -444,7 +447,8 @@ func (w *WSClient) handleDataEvent(msg wsMessage) {
 			nlog.Core().Warn("ws: cannot decode devices payload", "error", err)
 			return
 		}
-		event.DeviceUsers = p.Users
+		event.Devices = p.DevicesResponse
+		event.FetchDevices = p.FetchDevices
 		event.DeviceBans = p.Bans
 		event.DeviceReview = p.Review
 		event.NodeID = p.NodeID

@@ -82,3 +82,10 @@ func (l *Limiter) GetDeviceLimitByUUID(uuid string) (int, bool) {
 	limit, ok := l.uuidDeviceLimit[uuid]
 	return limit, ok
 }
+
+// deviceLimits returns one immutable revision. UpdateUsers publishes a new map.
+func (l *Limiter) deviceLimits() map[string]int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.uuidDeviceLimit
+}

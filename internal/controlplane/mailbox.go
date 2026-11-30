@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
 // MailboxState is the coalesced snapshot drained from a NodeMailbox.
@@ -15,7 +16,8 @@ type MailboxState struct {
 	// this node; any earlier buffered config was withdrawn with it.
 	ConfigErr      error
 	Users          []model.UserSpec
-	DeviceUsers    map[int][]string
+	Devices        panel.DevicesResponse
+	FetchDevices   bool
 	DeviceBans     map[int]int64
 	DeviceReview   bool
 	HasConfig      bool
@@ -34,7 +36,8 @@ type NodeMailbox struct {
 	configErr      error
 	users          []model.UserSpec // pending full snapshot, including an empty list
 	userDeltas     map[int]mailboxUserDelta
-	deviceUsers    map[int][]string
+	devices        panel.DevicesResponse
+	fetchDevices   bool
 	deviceBans     map[int]int64
 	deviceReview   bool
 	dirtyConfig    bool
@@ -89,9 +92,16 @@ func (m *NodeMailbox) Apply(event Event) {
 			m.deviceReview = true
 			changed = true
 		}
-		if event.DeviceUsers != nil {
-			m.deviceUsers = cloneDeviceUsers(event.DeviceUsers)
+		if event.Devices.Users != nil {
+			m.devices = panel.DevicesResponse{
+				Users: cloneDeviceUsers(event.Devices.Users), LocalOnly: cloneDeviceUsers(event.Devices.LocalOnly),
+			}
 			m.dirtyDevices = true
+			m.fetchDevices = false
+			changed = true
+		}
+		if event.FetchDevices {
+			m.fetchDevices = true
 			changed = true
 		}
 		if len(event.DeviceBans) > 0 {
@@ -163,13 +173,15 @@ func (m *NodeMailbox) DrainIfReady(users []model.UserSpec) MailboxState {
 		state.Users = users
 	}
 	m.users, m.userDeltas = nil, nil
-	if m.dirtyDevices && m.deviceUsers != nil {
-		state.DeviceUsers = cloneDeviceUsers(m.deviceUsers)
+	if m.dirtyDevices && m.devices.Users != nil {
+		state.Devices = m.devices
 		state.HasDevices = true
 		m.dirtyDevices = false
+		m.devices = panel.DevicesResponse{}
 	}
 	state.DeviceBans, m.deviceBans = m.deviceBans, nil
 	state.DeviceReview, m.deviceReview = m.deviceReview, false
+	state.FetchDevices, m.fetchDevices = m.fetchDevices, false
 	m.needsReconcile = false
 	return state
 }

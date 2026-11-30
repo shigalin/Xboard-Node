@@ -36,7 +36,7 @@ func TestAuthenticatedGETTransportErrorsDoNotExposeToken(t *testing.T) {
 	for name, call := range map[string]func(*Client) error{
 		"config":      func(c *Client) error { _, err := c.GetConfig(); return err },
 		"users":       func(c *Client) error { _, err := c.GetUsers(); return err },
-		"devices":     func(c *Client) error { _, err := c.GetDevices(); return err },
+		"devices":     func(c *Client) error { _, err := c.GetDevices(context.Background()); return err },
 		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil, 0); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestAuthenticatedGETErrorResponseDoesNotExposeToken(t *testing.T) {
 	for name, call := range map[string]func(*Client) error{
 		"config":      func(c *Client) error { _, err := c.GetConfig(); return err },
 		"users":       func(c *Client) error { _, err := c.GetUsers(); return err },
-		"devices":     func(c *Client) error { _, err := c.GetDevices(); return err },
+		"devices":     func(c *Client) error { _, err := c.GetDevices(context.Background()); return err },
 		"device bans": func(c *Client) error { _, err := c.SyncDeviceBans(context.Background(), nil, 0); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

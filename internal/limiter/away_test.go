@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/cedar2025/xboard-node/internal/model"
 )
 
 func awaySource(ip string, port uint16) TCPSource {
@@ -14,17 +16,15 @@ func awaySource(ip string, port uint16) TCPSource {
 }
 
 func TestAReturningClientIsJudgedByTheCurrentLimit(t *testing.T) {
-	limits := map[string]int{}
 	for _, test := range []struct {
 		before, after int
 		kept          bool
 	}{{1, 2, true}, {2, 1, false}, {1, 1, false}, {2, 2, true}, {1, 0, true}, {0, 1, false}, {0, 0, true}, {3, 2, true}} {
 		manager := NewDeviceManager(0)
-		manager.SetDeviceLimit(func(uuid string) (int, bool) { limit, ok := limits[uuid]; return limit, ok })
+		limits := New()
+		manager.SetDeviceLimiter(limits)
 		set := func(limit int) {
-			if delete(limits, "u"); limit > 0 {
-				limits["u"] = limit
-			}
+			limits.UpdateUsers([]model.UserSpec{{ID: 1, UUID: "u", DeviceLimit: limit}})
 		}
 		set(test.before)
 		lease, err := manager.Acquire(1, "u", "192.0.2.1", test.before)
@@ -51,10 +51,10 @@ func TestOneSampleGivesOneResult(t *testing.T) {
 	here, away, gone := TCPPeer{}, TCPPeer{Silent: time.Minute, Unanswered: 3}, TCPPeer{Silent: time.Hour, Unanswered: 9}
 	ips := []string{"192.0.2.1", "198.51.100.2", "203.0.113.3", "2001:db8::1"}
 	// The leases that are open and hold their IP after each step.
-	run := func(limit int, steps [][]TCPPeer, global []string) string {
+	run := func(limit int, steps [][]TCPPeer, global, localOnly []string) string {
 		manager := NewDeviceManager(0)
 		if global != nil {
-			manager.UpdateGlobalDevices(map[int][]string{1: global})
+			manager.UpdateDeviceSnapshot(map[int][]string{1: global}, map[int][]string{1: localOnly})
 		}
 		var leases []*DeviceLease
 		for i, ip := range ips[:len(steps[0])] {
@@ -80,22 +80,25 @@ func TestOneSampleGivesOneResult(t *testing.T) {
 		return result
 	}
 	for name, test := range map[string]struct {
-		limit  int
-		steps  [][]TCPPeer
-		global []string
-		want   string
+		limit             int
+		steps             [][]TCPPeer
+		global, localOnly []string
+		want              string
 	}{
-		"one returns, the other leaves":             {1, [][]TCPPeer{{away, here}, {here, away}}, nil, "Oa"},
-		"one returns, the other is gone":            {1, [][]TCPPeer{{away, here}, {here, gone}}, nil, "Ox"},
-		"the other leaves, the snapshot lists both": {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:2], "Oa"},
-		"another one elsewhere":                     {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:3], "xa"},
-		"both return":                               {1, [][]TCPPeer{{away, away}, {here, here}}, nil, "xO"},
-		"three return to two places":                {2, [][]TCPPeer{{away, away, away}, {here, here, here}}, nil, "xOO"},
-		"one returns and one leaves of two places":  {2, [][]TCPPeer{{away, here, here}, {here, here, away}}, nil, "OOa"},
-		"the place is taken":                        {1, [][]TCPPeer{{away, here}, {here, here}}, nil, "xO"},
+		"one returns, the other leaves":             {1, [][]TCPPeer{{away, here}, {here, away}}, nil, nil, "Oa"},
+		"one returns, the other is gone":            {1, [][]TCPPeer{{away, here}, {here, gone}}, nil, nil, "Ox"},
+		"the other leaves, the snapshot lists both": {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:2], ips[:2], "Oa"},
+		"the other is gone, still in the snapshot":  {1, [][]TCPPeer{{away, here}, {here, gone}}, ips[:2], ips[:2], "Ox"},
+		"the other is still on another node":        {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:2], ips[:1], "xa"},
+		"the other has no reporting source":         {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:2], nil, "xa"},
+		"another one elsewhere":                     {1, [][]TCPPeer{{away, here}, {here, away}}, ips[:3], ips[:2], "xa"},
+		"both return":                               {1, [][]TCPPeer{{away, away}, {here, here}}, nil, nil, "xO"},
+		"three return to two places":                {2, [][]TCPPeer{{away, away, away}, {here, here, here}}, nil, nil, "xOO"},
+		"one returns and one leaves of two places":  {2, [][]TCPPeer{{away, here, here}, {here, here, away}}, nil, nil, "OOa"},
+		"the place is taken":                        {1, [][]TCPPeer{{away, here}, {here, here}}, nil, nil, "xO"},
 	} {
 		for range 60 {
-			if got := run(test.limit, test.steps, test.global); got != test.want {
+			if got := run(test.limit, test.steps, test.global, test.localOnly); got != test.want {
 				t.Errorf("%s: %s, want %s", name, got, test.want)
 				break
 			}
@@ -115,7 +118,7 @@ func TestOneSampleGivesOneResult(t *testing.T) {
 			}
 			results := map[string]bool{}
 			for range 6 {
-				results[run(1+code%2, steps, nil)] = true
+				results[run(1+code%2, steps, nil, nil)] = true
 			}
 			if len(results) > 1 {
 				t.Fatalf("%v: %v", steps, slices.SortedFunc(maps.Keys(results), cmp.Compare))
@@ -175,6 +178,8 @@ func TestARefusedClientDoesNotAffectOthers(t *testing.T) {
 	refused := open(1, "192.0.2.1", 3)
 	manager.UpdatePeers(away)
 	mustAcquire(t, manager, 1, "198.51.100.2", 1)
+	local := map[int][]string{1: {"192.0.2.1", "2001:db8::1"}}
+	manager.UpdateDeviceSnapshot(local, local)
 	manager.UpdatePeers(here)
 	if !refused.closed || otherFamily.closed || otherFamily.away || otherUser.closed || otherUser.away {
 		t.Fatalf("closed: refused %v, other family %v, other user %v", refused.closed, otherFamily.closed, otherUser.closed)
