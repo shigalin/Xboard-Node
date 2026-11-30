@@ -86,6 +86,7 @@ type deviceState struct {
 	handoffCalls   map[handoffKey]*handoffCall
 	handoffPlaces  map[int]int // user ID => places taken
 	recordActivity atomic.Bool
+	limit          func(uuid string) (int, bool) // nil outside the service
 }
 
 // DeviceManager owns online IP admission and connection lifetimes for one node.
@@ -199,6 +200,14 @@ func (m *DeviceManager) SetDeviceHandoff(resolve func(context.Context, int, stri
 	m.mu.Lock()
 	m.handoff = resolve
 	m.recordActivity.Store(resolve != nil)
+	m.mu.Unlock()
+}
+
+// SetDeviceLimit installs the lookup of the current limits. Without it, a
+// connection whose client returns is judged by the limit it was opened with.
+func (m *DeviceManager) SetDeviceLimit(limit func(uuid string) (int, bool)) {
+	m.mu.Lock()
+	m.limit = limit
 	m.mu.Unlock()
 }
 
@@ -852,7 +861,11 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 // fitsLocked reports whether the lease's IP fits the limit, like checkLocked but
 // without asking the panel or starting a ban.
 func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
-	if l.limit <= 0 || u.ips[l.ip] > 0 {
+	limit := l.limit
+	if m.limit != nil {
+		limit, _ = m.limit(l.uuid) // can have changed since
+	}
+	if limit <= 0 || u.ips[l.ip] > 0 {
 		return true
 	}
 	var devices deviceSet
@@ -865,7 +878,7 @@ func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
 			devices.add(ip)
 		}
 	}
-	return devices.count() <= l.limit
+	return devices.count() <= limit
 }
 
 // ObserveUser reads the open IPs directly rather than using the reporting

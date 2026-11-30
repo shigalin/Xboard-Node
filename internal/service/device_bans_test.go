@@ -14,7 +14,9 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/controlplane"
 	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/panel"
+	"net/netip"
 )
 
 type recoveringBanControlPlane struct {
@@ -293,5 +295,46 @@ func TestDeviceBanFollowsASettingChangedWhileThePanelWasDown(t *testing.T) {
 			cancel()
 			synctest.Wait()
 		})
+	}
+}
+
+// Limits reach the kernels through the limiter, also where a kernel has nothing
+// else to update. A client that returns is judged by the same ones.
+func TestReturningClientIsJudgedByTheLimitOfTheLastUserUpdate(t *testing.T) {
+	for _, test := range []struct {
+		before, after int
+		kept          bool
+	}{{1, 2, true}, {2, 1, false}} {
+		cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}
+		s := NewWithControlPlane(cfg, &coldBanControlPlane{kernelTestControlPlane: &kernelTestControlPlane{node: panel.NodeConfig{Protocol: "vless"}, kcfg: cfg.Kernel}})
+		if err := s.initialSetup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		users := func(limit int) []model.UserSpec { return []model.UserSpec{{ID: 42, UUID: "u", DeviceLimit: limit}} }
+		s.prepareUserState(users(test.before))
+		lease, err := s.devices.Acquire(42, "u", "192.0.2.1", test.before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan struct{})
+		lease.Bind(func() { close(closed) })
+		source := limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
+		lease.SetSource(source)
+		s.devices.UpdatePeers(limiter.TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
+		s.prepareUserState(users(test.after))
+		if _, err := s.devices.Acquire(42, "u", "198.51.100.2", test.after); err != nil {
+			t.Fatal(err)
+		}
+		s.devices.UpdatePeers(limiter.TCPPeers{source: {}})
+		select {
+		case <-closed:
+			if test.kept {
+				t.Errorf("limit %d, then %d: closed", test.before, test.after)
+			}
+		case <-time.After(50 * time.Millisecond):
+			if !test.kept {
+				t.Errorf("limit %d, then %d: kept", test.before, test.after)
+			}
+		}
 	}
 }
