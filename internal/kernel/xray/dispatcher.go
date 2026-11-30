@@ -150,6 +150,14 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
 	lease, uid, credential, err := d.acquire(ctx)
 	if err != nil {
+		// Xray-core ends the whole Mux connection if one of its streams is
+		// rejected. The others are open connections, which stay open when the
+		// panel refuses a new one, so end only this stream.
+		if _, mux := link.Reader.(routing.UplinkPolicyReceiver); mux && errors.Is(err, limiter.ErrDeviceHandoff) {
+			common.Interrupt(link.Reader)
+			common.Interrupt(link.Writer)
+			return nil
+		}
 		return err
 	}
 	var tracked *trackedSession

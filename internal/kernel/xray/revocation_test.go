@@ -1,14 +1,18 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"io"
 	stdnet "net"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,5 +348,201 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	ips, count = ld.GetConnectionState()
 	if count != 1 || !ips[u1.ID]["1.1.1.2"] || ips[u1.ID]["1.1.1.1"] {
 		t.Fatalf("owner lease did not rebind cleanly to 1.1.1.2: count=%d, ips=%v", count, ips)
+	}
+}
+
+// A refused stream of a Mux connection must not take the others with it.
+func TestMuxStreamRefusedByThePanelLeavesTheOthersOpen(t *testing.T) {
+	for _, kind := range []string{"TCP", "TCP without data", "UDP", "XUDP", "XUDP on the same IP"} {
+		for _, refusal := range []string{"deny", "timeout"} {
+			t.Run(kind+" "+refusal, func(t *testing.T) {
+				ld, ctx := liveTestDispatcher(t)
+				user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
+				ld.SetDeviceLimitFunc(nil, map[int]string{1: user.UUID})
+				ld.devices.UpdateUsers([]model.UserSpec{user})
+				memUser, err := toMemoryUser("vless", &model.NodeSpec{}, user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				si := *session.InboundFromContext(ctx)
+				si.User = memUser
+				ctx = session.ContextWithInbound(ctx, &si)
+				var refuse atomic.Bool
+				var asked atomic.Int32
+				ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+					asked.Add(1)
+					if !refuse.Load() {
+						return nil
+					}
+					if refusal == "timeout" {
+						time.Sleep(100 * time.Millisecond)
+						return context.DeadlineExceeded
+					}
+					return errors.New("panel denied device admission")
+				})
+
+				var sentMu sync.Mutex
+				var sent []byte
+				start := func() (*multiplex.ServerWorker, *pipe.Writer) {
+					reader, writer := pipe.New()
+					downlink, output := pipe.New(pipe.WithoutSizeLimit())
+					worker := multiplex.NewServerWorker(ctx, ld.DispatchLink, &transport.Link{Reader: reader, Writer: output}, ld)
+					go func() {
+						for {
+							data, err := downlink.ReadMultiBuffer()
+							sentMu.Lock()
+							sent = append(sent, data.String()...)
+							sentMu.Unlock()
+							buf.ReleaseMulti(data)
+							if err != nil {
+								return
+							}
+						}
+					}()
+					t.Cleanup(func() { worker.Close(); writer.Close(); downlink.Interrupt() })
+					return worker, writer
+				}
+				listener := testTCPListener(t)
+				listener.(*stdnet.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+				tcp := net.DestinationFromAddr(listener.Addr())
+				pc, err := stdnet.ListenPacket("udp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pc.Close()
+				udp := net.DestinationFromAddr(pc.LocalAddr())
+				send := func(writer *pipe.Writer, id uint16, status multiplex.SessionStatus, dest net.Destination, global byte, payload string) {
+					t.Helper()
+					meta := multiplex.FrameMetadata{SessionID: id, Target: dest, SessionStatus: status}
+					if global != 0 {
+						meta.GlobalID = [8]byte{global, byte(len(t.Name())), 7}
+					}
+					frame := buf.New()
+					if payload != "" {
+						meta.Option.Set(multiplex.OptionData)
+					}
+					if dest.Network == net.Network_UDP {
+						frame.UDP = &dest
+					}
+					if err := meta.WriteTo(frame); err != nil {
+						t.Fatal(err)
+					}
+					if payload != "" {
+						binary.BigEndian.PutUint16(frame.Extend(2), uint16(len(payload)))
+						frame.WriteString(payload)
+					}
+					if err := writer.WriteMultiBuffer(buf.MultiBuffer{frame}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				accept := func() stdnet.Conn {
+					t.Helper()
+					conn, err := listener.Accept()
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { conn.Close() })
+					conn.SetDeadline(time.Now().Add(5 * time.Second))
+					return conn
+				}
+				expect := func(conn stdnet.Conn, want string) {
+					t.Helper()
+					data := make([]byte, len(want))
+					if _, err := io.ReadFull(conn, data); err != nil || string(data) != want {
+						t.Fatalf("backend read %q, %v; want %q", data, err, want)
+					}
+				}
+				packet := func(want string, wait time.Duration) bool {
+					t.Helper()
+					data := make([]byte, 64)
+					pc.SetReadDeadline(time.Now().Add(wait))
+					n, _, err := pc.ReadFrom(data)
+					return err == nil && string(data[:n]) == want
+				}
+
+				worker, writer := start()
+				send(writer, 1, multiplex.SessionStatusNew, tcp, 0, "one")
+				first := accept()
+				expect(first, "one")
+				other, otherWriter := start()
+				if kind == "XUDP on the same IP" {
+					send(otherWriter, 1, multiplex.SessionStatusNew, udp, 9, "before")
+					if !packet("before", 3*time.Second) {
+						t.Fatal("XUDP did not work before the conflict")
+					}
+					// The flow outlives its carrier and continues over the first one.
+					otherWriter.Close()
+					awaitSignal(t, other.WaitClosed(), "other carrier did not close")
+				}
+				_, streams := ld.GetConnectionState()
+
+				ld.devices.UpdateGlobalDevices(map[int][]string{1: {"1.1.1.1", "2.2.2.2"}})
+				refuse.Store(true)
+				new := func(id uint16, payload string) {
+					t.Helper()
+					switch kind {
+					case "TCP":
+						send(writer, id, multiplex.SessionStatusNew, tcp, 0, payload)
+					case "TCP without data":
+						send(writer, id, multiplex.SessionStatusNew, tcp, 0, "")
+					case "UDP":
+						send(writer, id, multiplex.SessionStatusNew, udp, 0, payload)
+					default:
+						send(writer, id, multiplex.SessionStatusNew, udp, 9, payload)
+					}
+				}
+				new(2, "two")
+				if kind == "XUDP on the same IP" {
+					// Nothing new connects, so nothing is asked.
+					if !packet("two", 3*time.Second) || asked.Load() != 0 {
+						t.Fatalf("the flow did not go on: %d requests", asked.Load())
+					}
+				} else {
+					for deadline := time.Now().Add(3 * time.Second); asked.Load() == 0 && time.Now().Before(deadline); {
+						time.Sleep(time.Millisecond)
+					}
+					time.Sleep(200 * time.Millisecond)
+					if _, n := ld.GetConnectionState(); asked.Load() != 1 || n != streams {
+						t.Fatalf("%d requests, %d streams open, want %d", asked.Load(), n, streams)
+					}
+					// The client learns that its stream ended.
+					sentMu.Lock()
+					ended := bytes.Contains(sent, []byte{0, 2, byte(multiplex.SessionStatusEnd)})
+					sentMu.Unlock()
+					if !ended {
+						t.Fatal("the refused stream was not ended")
+					}
+				}
+				// Uplink and downlink of the first stream go on.
+				send(writer, 1, multiplex.SessionStatusKeep, net.Destination{}, 0, "more")
+				expect(first, "more")
+				if worker.Closed() {
+					t.Fatalf("the carrier was closed: %v", worker.Err())
+				}
+				if _, err := first.Write([]byte("down")); err != nil {
+					t.Fatal(err)
+				}
+
+				// Later streams are admitted as before, also one of the same XUDP flow.
+				refuse.Store(false)
+				ld.devices.UpdateGlobalDevices(map[int][]string{1: {"1.1.1.1"}})
+				if kind == "XUDP on the same IP" {
+					send(writer, 3, multiplex.SessionStatusNew, tcp, 0, "three")
+					expect(accept(), "three")
+					return
+				}
+				new(3, "three")
+				switch kind {
+				case "TCP":
+					expect(accept(), "three")
+				case "TCP without data":
+					accept()
+				default:
+					if !packet("three", 3*time.Second) {
+						t.Fatal("the next packet did not arrive")
+					}
+				}
+			})
+		}
 	}
 }
