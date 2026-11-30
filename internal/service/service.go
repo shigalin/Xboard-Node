@@ -139,7 +139,7 @@ type Service struct {
 	deviceHandoffWake chan struct{}
 	deviceWakeMu      sync.Mutex
 	deviceWakeUsers   map[int]bool // users to answer about at the next wake
-	// Samples whose answers are being sent.
+	// Requests whose samples are being sent.
 	deviceAnswers         sync.WaitGroup
 	deviceAnswersUnderWay atomic.Int64
 	retryHandshake        func() (controlplane.Bootstrap, error) // nil unless the first handshake failed

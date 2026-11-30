@@ -118,6 +118,7 @@ type checkSource struct {
 	failFetch bool
 	cut       int // POSTs that ran out of time
 	onPost    func()
+	postDelay func([]panel.DeviceHandoffAnswer) time.Duration
 }
 
 func (c *checkSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
@@ -141,13 +142,17 @@ func (c *checkSource) AnswerDeviceChecks(ctx context.Context, answers []panel.De
 		c.onPost()
 	}
 	c.mu.Unlock()
+	delay := c.delay
+	if c.postDelay != nil {
+		delay = c.postDelay(answers)
+	}
 	select {
 	case <-ctx.Done():
 		c.mu.Lock()
 		c.cut++
 		c.mu.Unlock()
 		return ctx.Err()
-	case <-time.After(c.delay):
+	case <-time.After(delay):
 	}
 	if n == c.fail {
 		return errors.New("busy")
@@ -192,6 +197,34 @@ func TestDeviceChecksAnswerAllUsersInBatches(t *testing.T) {
 			t.Fatalf("%d users: answered %d", count, want-1)
 		}
 	}
+}
+
+func TestDeviceCheckSendsLaterBatchesWhileEarlierOnesTimeOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const slowBatches = 17 // sequential timeouts would outlast the panel's 45s grace
+		lastUser := slowBatches*deviceAnswerBatch + 1
+		arrived := make(chan time.Duration, 1)
+		started := time.Now()
+		source := &checkSource{
+			postDelay: func(answers []panel.DeviceHandoffAnswer) time.Duration {
+				if answers[0].UserID != lastUser {
+					return time.Hour
+				}
+				arrived <- time.Since(started)
+				return 0
+			},
+		}
+		for id := 1; id <= lastUser; id++ {
+			source.checks = append(source.checks, panel.DeviceHandoffCheck{ID: "check", UserID: id})
+		}
+		probeAll(&Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source})
+		if delay := <-arrived; delay >= 45*time.Second {
+			t.Fatalf("earlier requests delayed the last user for %v", delay)
+		}
+		if len(source.posts) != slowBatches+1 || source.cut != slowBatches {
+			t.Fatalf("submitted %d batches, with %d earlier timeouts", len(source.posts), source.cut)
+		}
+	})
 }
 
 // The panel compares samples of several nodes, so all users are sampled at

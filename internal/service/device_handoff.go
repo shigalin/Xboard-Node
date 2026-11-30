@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/controlplane"
@@ -183,6 +184,10 @@ const deviceAnswerBatch = 128
 
 const deviceCheckTimeout = 3 * time.Second // per request
 
+// Keep later batches moving when one request stalls. Workers share a sample,
+// and each one submits at most one request at a time.
+const deviceAnswerWorkers = 4
+
 // Users are checked at different instants. Those that fall together are
 // answered together: a check lasts five seconds.
 const (
@@ -209,8 +214,8 @@ const (
 	deviceProbeDue                      // users whose check takes place
 )
 
-// Samples whose answers can be under way at once. Waiting for them would miss
-// the checks that take place meanwhile.
+// Requests for all outstanding samples share this limit. Waiting for a free
+// slot in the reviewer would miss the checks that take place meanwhile.
 const maxDeviceAnswers = 32
 
 // probeDeviceHandoffs answers about the users the probe is for and returns the
@@ -297,21 +302,45 @@ func (s *Service) answerDeviceChecks(ctx context.Context, checks []panel.DeviceH
 	}
 	// Reading takes time as well.
 	sampled.ErrorMS += time.Since(received).Milliseconds() + 1
-	if s.deviceAnswersUnderWay.Add(1) > maxDeviceAnswers {
-		s.deviceAnswersUnderWay.Add(-1)
-		nlog.Core().Warn("device handoff: earlier answers are still under way, dropping these", "users", len(answers))
-		return
+	desired := int64(min(deviceAnswerWorkers, (len(answers)+deviceAnswerBatch-1)/deviceAnswerBatch))
+	var count int64
+	for {
+		inUse := s.deviceAnswersUnderWay.Load()
+		count = min(desired, maxDeviceAnswers-inUse)
+		if count <= 0 {
+			nlog.Core().Warn("device handoff: earlier answers are still under way, dropping these", "users", len(answers))
+			return
+		}
+		if s.deviceAnswersUnderWay.CompareAndSwap(inUse, inUse+count) {
+			break
+		}
 	}
 	s.deviceAnswers.Add(1)
 	go func() {
 		defer s.deviceAnswers.Done()
-		defer s.deviceAnswersUnderWay.Add(-1)
+		defer s.deviceAnswersUnderWay.Add(-count)
+
+		batches := make(chan []panel.DeviceHandoffAnswer)
+		var workers sync.WaitGroup
+		defer workers.Wait()
+		defer close(batches)
+		for range count {
+			workers.Go(func() {
+				for batch := range batches {
+					requestCtx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
+					err := s.deviceHandoff.AnswerDeviceChecks(requestCtx, batch, sampled)
+					cancel()
+					if err != nil {
+						nlog.Core().Debug("device handoff: submit checks failed", "error", err)
+					}
+				}
+			})
+		}
 		for batch := range slices.Chunk(answers, deviceAnswerBatch) {
-			requestCtx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
-			err := s.deviceHandoff.AnswerDeviceChecks(requestCtx, batch, sampled)
-			cancel()
-			if err != nil {
-				nlog.Core().Debug("device handoff: submit checks failed", "error", err)
+			select {
+			case <-ctx.Done():
+				return
+			case batches <- batch:
 			}
 		}
 	}()
