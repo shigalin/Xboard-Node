@@ -114,8 +114,7 @@ type deviceState struct {
 	handoffPending bool
 	handoffCalls   map[handoffKey]*handoffCall
 	handoffPlaces  map[int]int // user ID => places taken
-	recordActivity atomic.Bool
-	limiter        *Limiter // nil outside the service
+	limiter        *Limiter    // nil outside the service
 }
 
 // DeviceManager owns online IP admission and connection lifetimes for one node.
@@ -248,7 +247,6 @@ func (m *DeviceManager) SetDeviceHandoff(resolve func(context.Context, int, stri
 	m.mu.Lock()
 	m.handoff = resolve
 	m.handoffPending = false
-	m.recordActivity.Store(resolve != nil)
 	m.mu.Unlock()
 }
 
@@ -269,7 +267,9 @@ func (m *DeviceManager) SetDeviceLimiter(limiter *Limiter) {
 }
 
 func (m *DeviceManager) HandoffEnabled() bool {
-	return m.recordActivity.Load()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.handoff != nil
 }
 
 // Acquire checks and reserves a slot atomically, including for UDP. Bind must
@@ -1000,9 +1000,9 @@ func (l *DeviceLease) Release() {
 	m.mu.Unlock()
 }
 
-// MarkActivity records client uplink on this lease for directed device checks.
+// MarkActivity records client uplink for local replacement and panel checks.
 func (l *DeviceLease) MarkActivity() {
-	if l != nil && l.manager.HandoffEnabled() {
+	if l != nil {
 		l.activity.Store(time.Since(deviceActivityStart).Nanoseconds())
 	}
 }

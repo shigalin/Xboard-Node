@@ -174,8 +174,7 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 		flow.SetSessionLink(*link)
 	}
 	if lease != nil {
-		// Also before handoff is enabled: a late handshake enables it for the
-		// connections that are already open. Until then nothing is recorded.
+		// Local replacement needs uplink activity even without panel handoff.
 		if native, ok := link.Reader.(routing.UplinkPolicyReceiver); ok {
 			link.Reader = &activityNativeReader{UplinkPolicyReceiver: native, lease: lease}
 		} else if _, isPipe := link.Reader.(*pipe.Reader); !isPipe {
@@ -398,7 +397,7 @@ type closeTrackingWriter struct {
 }
 
 func (w *closeTrackingWriter) WriteMultiBuffer(data buf.MultiBuffer) error {
-	active := w.uplink && w.dispatcher.devices.HandoffEnabled() && !data.IsEmpty()
+	active := w.uplink && !data.IsEmpty()
 	err := w.Writer.WriteMultiBuffer(data)
 	if err == nil && active {
 		w.lease.MarkActivity()

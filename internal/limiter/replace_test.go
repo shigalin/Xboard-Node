@@ -103,20 +103,23 @@ func TestWithSeveralDevicesTheLeastRecentOneIsReplaced(t *testing.T) {
 		}
 	}
 
-	m, _ := testDeviceManager()
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
-	first := mustAcquire(t, m, 1, "192.0.2.1", 2)
-	mustAcquire(t, m, 1, "192.0.2.2", 2)
-	time.Sleep(time.Millisecond)
-	first.MarkActivity()
-	mustAcquire(t, m, 1, "198.51.100.9", 2)
-	if got := online(m, 1); !slices.Equal(got, []string{"192.0.2.1", "198.51.100.9"}) {
-		t.Fatalf("the device that sent data last was replaced: online %v", got)
-	}
-	// A third replacement is a ban for them as well.
-	mustAcquire(t, m, 1, "192.0.2.2", 2)
-	if _, err := m.Acquire(1, "", "192.0.2.3", 2); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatalf("third replacement: %v", err)
+	for _, handoff := range []bool{true, false} {
+		m, _ := testDeviceManager()
+		if handoff {
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+		}
+		first := mustAcquire(t, m, 1, "192.0.2.1", 2)
+		mustAcquire(t, m, 1, "192.0.2.2", 2)
+		first.MarkActivity()
+		mustAcquire(t, m, 1, "198.51.100.9", 2)
+		if got := online(m, 1); !slices.Equal(got, []string{"192.0.2.1", "198.51.100.9"}) {
+			t.Errorf("handoff %v: the device that sent data last was replaced: online %v", handoff, got)
+		}
+		// A third replacement is a ban for them as well.
+		mustAcquire(t, m, 1, "192.0.2.2", 2)
+		if _, err := m.Acquire(1, "", "192.0.2.3", 2); !errors.Is(err, ErrDeviceLimit) {
+			t.Errorf("handoff %v: third replacement: %v", handoff, err)
+		}
 	}
 }
 

@@ -388,8 +388,8 @@ type errorReader struct{ dataReader }
 func (errorReader) ReturnAnError(error) {}
 func (errorReader) Recover() error      { return nil }
 
-// A late handshake enables handoff while connections are open.
-func TestLinksOpenBeforeHandoffRecordUplinkAfterwards(t *testing.T) {
+// Local replacement records uplink even when the panel handshake is pending.
+func TestLinksRecordUplinkWithOrWithoutHandoff(t *testing.T) {
 	read := func(t *testing.T, link *transport.Link) {
 		if _, err := link.Reader.ReadMultiBuffer(); err != nil {
 			t.Fatal(err)
@@ -420,8 +420,8 @@ func TestLinksOpenBeforeHandoffRecordUplinkAfterwards(t *testing.T) {
 				_, idle, _, _ := d.devices.ObserveUser(1, nil)
 				return len(idle) == 1
 			}
-			if recorded() {
-				t.Fatal("uplink was recorded without handoff")
+			if !recorded() {
+				t.Fatal("uplink was discarded without handoff")
 			}
 			d.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
 			if !recorded() {
