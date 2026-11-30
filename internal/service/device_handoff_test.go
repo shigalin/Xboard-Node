@@ -710,6 +710,55 @@ func TestDevicePeersNeedAKnownConnection(t *testing.T) {
 
 // A machine node starts over REST if its handshake fails. Handoff must not
 // stay off until the next restart.
+func TestMachineNodePendingHandshakeDoesNotPunishCrossNodeSnapshot(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	var handshakes, reports atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var response interface{} = map[string]interface{}{}
+		switch r.URL.Path {
+		case "/api/v2/server/handshake":
+			if handshakes.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			response = map[string]any{"device_handoff_v1": true, "device_sequence_base": 5000}
+		case "/api/v1/server/UniProxy/config":
+			response = map[string]any{"protocol": "vless", "server_port": 443, "network": "tcp"}
+		case "/api/v1/server/UniProxy/user":
+			response = map[string]any{"users": []map[string]any{{"id": 1, "uuid": uuid, "device_limit": 1}}}
+		case "/api/v2/server/devices":
+			response = panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.1"}}}
+		case "/api/v2/server/device-bans":
+			response = map[string]any{"device_bans": map[string]int64{}}
+		case "/api/v2/server/report":
+			reports.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	cfg := &config.Config{Kernel: config.KernelConfig{Type: "xray"}, Cert: config.CertConfig{CertMode: "none"}}
+	cp := controlplane.NewMachinePanelControlPlane(panel.NewClient(config.PanelConfig{URL: server.URL, NodeID: 1, Token: "t"}), cfg.Kernel, nil, nil)
+	s := NewWithControlPlane(cfg, cp)
+	s.kernel = &fakeKernel{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := s.initialSetup(ctx); err != nil || s.retryHandshake == nil {
+		t.Fatalf("expected running node awaiting handshake retry: %v", err)
+	}
+	lease, err := s.devices.AcquireContext(ctx, 1, uuid, "198.51.100.2", 1)
+	if err != nil {
+		t.Fatalf("cross-node snapshot must not turn a pending handshake into a ban: %v", err)
+	}
+	s.reportDevices(ctx)
+	if s.devicePushActive.Load() || reports.Load() != 0 {
+		t.Fatal("node published legacy-looking online IPs before its handshake")
+	}
+	if _, err := s.devices.AcquireContext(ctx, 1, uuid, "198.51.100.3", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
+		t.Fatalf("local limit still applies before handshake: %v", err)
+	}
+	lease.Release()
+}
+
 func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 	defer func(delay time.Duration) { handshakeRetryDelay = delay }(handshakeRetryDelay)
 	handshakeRetryDelay = 20 * time.Millisecond
@@ -718,7 +767,7 @@ func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 		base int64
 	}{{0, 5000}, {2, 1 << 61}, {2, 5000}} {
 		var handshakes, checks atomic.Int32
-		var live, lowest, highest atomic.Int64
+		var live, premature, lowest atomic.Int64
 		lowest.Store(math.MaxInt64)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var response interface{} = map[string]interface{}{}
@@ -747,11 +796,21 @@ func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 					}
 					for _, answer := range request.Answers {
 						lowest.Store(min(lowest.Load(), answer.Sequence))
-						highest.Store(max(highest.Load(), answer.Sequence))
 					}
 				}
 			case "/api/v2/server/report":
-				live.Add(1)
+				var request struct {
+					Sequence int64 `json:"device_sequence"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if request.Sequence > 0 {
+					live.Add(1)
+					if handshakes.Load() <= test.fail {
+						premature.Add(1)
+					}
+				}
 			}
 			_ = json.NewEncoder(w).Encode(response)
 		}))
@@ -762,9 +821,8 @@ func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 		s.kernel = &fakeKernel{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		before := time.Now().UnixNano()
 		go func() { done <- s.Run(ctx) }()
-		for deadline := time.Now().Add(5 * time.Second); checks.Load() < 2 && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(5 * time.Second); (checks.Load() < 2 || live.Load() == 0) && time.Now().Before(deadline); {
 			time.Sleep(10 * time.Millisecond)
 		}
 		cancel()
@@ -772,12 +830,21 @@ func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Close()
-		if !s.devices.HandoffEnabled() || checks.Load() < 2 || handshakes.Load() != test.fail+1 {
-			t.Fatalf("%+v: handoff=%v, handshakes=%d, checks=%d", test, s.devices.HandoffEnabled(), handshakes.Load(), checks.Load())
+		if !s.devices.HandoffEnabled() || checks.Load() < 2 || handshakes.Load() != test.fail+1 || live.Load() == 0 || premature.Load() != 0 {
+			t.Fatalf("%+v: handoff=%v, handshakes=%d, checks=%d, device reports=%d, premature=%d", test, s.devices.HandoffEnabled(), handshakes.Load(), checks.Load(), live.Load(), premature.Load())
 		}
-		// Reports sent before a late handshake stay older than later answers.
-		if floor := max(test.base, map[bool]int64{true: before}[test.fail > 0]); lowest.Load() <= floor {
-			t.Fatalf("%+v: sequence %d is not above %d", test, lowest.Load(), floor)
+		if lowest.Load() <= test.base {
+			t.Fatalf("%+v: sequence %d is not above %d", test, lowest.Load(), test.base)
 		}
+	}
+}
+
+func TestLateDeviceHandshakeKeepsHigherSequence(t *testing.T) {
+	s := &Service{}
+	s.deviceSequence.Store(6000)
+	s.devices = limiter.NewDeviceManager(0)
+	s.applyHandshake(controlplane.Bootstrap{DeviceSequenceBase: 5000})
+	if got := s.nextDeviceSequence(); got != 6001 {
+		t.Fatalf("late handshake rewound device sequence to %d", got)
 	}
 }

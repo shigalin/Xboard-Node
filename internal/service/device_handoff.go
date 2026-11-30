@@ -51,7 +51,9 @@ func (s *Service) applyHandshake(bootstrap controlplane.Bootstrap) {
 	}
 	if cp, ok := s.source.(controlplane.DeviceHandoff); ok && bootstrap.DeviceHandoff {
 		s.setDeviceHandoff(cp)
+		return
 	}
+	s.devices.SetDeviceHandoffPending(bootstrap.RetryHandshake != nil)
 }
 
 func (s *Service) startDeviceHandoff(ctx context.Context) {

@@ -431,8 +431,10 @@ func (s *Service) Run(ctx context.Context) error {
 			s.wsDiscovery(ctx)
 
 		case handshake := <-handshakes:
+			s.retryHandshake = nil
 			s.applyHandshake(handshake)
 			s.startDeviceHandoff(ctx)
+			s.reportDevices(ctx)
 
 		case status := <-s.wsStatusCh:
 			s.handleWSStatus(ctx, status)
@@ -1555,11 +1557,14 @@ func (s *Service) refreshGlobalDevicesAsync(
 	}()
 }
 
-// shutdownAliveIPsForHTTP returns a sequenced empty full snapshot for every
-// panel-backed service. This removes the stopped node immediately instead of
+// shutdownAliveIPsForHTTP returns a sequenced empty full snapshot after a
+// successful handshake. This removes the stopped node immediately instead of
 // refreshing its devices for another TTL window. It is also required in machine
 // mode, where stopping one node does not close the shared WebSocket.
 func (s *Service) shutdownAliveIPsForHTTP() map[int][]string {
+	if s.retryHandshake != nil {
+		return nil
+	}
 	return map[int][]string{}
 }
 
@@ -1737,7 +1742,9 @@ func (s *Service) sendDeviceBatch() {
 // connected, otherwise through the REST report endpoint on the same bounded
 // device_report_interval schedule.
 func (s *Service) reportDevices(ctx context.Context) {
-	if !s.sink.SupportsReporting() {
+	// A node awaiting its first handshake is indistinguishable from a legacy
+	// node to the panel. Publishing new IPs before then could trigger a ban.
+	if s.retryHandshake != nil || !s.sink.SupportsReporting() {
 		return
 	}
 	if s.sink.SupportsDeviceReports() && s.wsClient != nil && s.wsClient.IsConnected() {
