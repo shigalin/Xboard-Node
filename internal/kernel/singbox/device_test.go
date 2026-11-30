@@ -44,6 +44,7 @@ func TestSingBoxUDPAdmissionKicksAndPunishes(t *testing.T) {
 	tracker := NewConnTracker(nil)
 	tracker.SetUserMap(map[string]int{"user-1": 1})
 	tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
+	spendReplacements(t, tracker.devices, 1, "user-1")
 	first := &devicePacketConn{closed: make(chan struct{})}
 	wrapped := tracker.RoutedPacketConnection(context.Background(), first, testInboundContext("user-1", "9.9.9.9"), nil, nil)
 	if wrapped == first {
@@ -376,5 +377,50 @@ func TestTransportChangeReplacesTheInstance(t *testing.T) {
 			t.Errorf("%s: unchanged transport: %v", name, err)
 		}
 		s.Stop()
+	}
+}
+
+// spendReplacements has two IPs take each other's place as often as an account
+// may, and closes their connections. The next IP that does not fit is then
+// banned at once, which the tests of what a ban does rely on.
+func spendReplacements(t *testing.T, devices *limiter.DeviceManager, uid int, uuid string) {
+	t.Helper()
+	var leases []*limiter.DeviceLease
+	for i := range 3 {
+		lease, err := devices.Acquire(uid, uuid, []string{"203.0.113.251", "203.0.113.252"}[i%2], 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases = append(leases, lease)
+	}
+	for _, lease := range leases {
+		lease.Release()
+	}
+}
+
+// UDP has no connection the node could ask about, and needs none: the new
+// source takes the place and the earlier session is closed.
+func TestSingBoxNewSourceTakesThePlaceOfTheEarlierOne(t *testing.T) {
+	tracker := NewConnTracker(nil)
+	tracker.SetUserMap(map[string]int{"user-1": 1})
+	tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
+	first := &devicePacketConn{closed: make(chan struct{})}
+	tracker.RoutedPacketConnection(context.Background(), first, testInboundContext("user-1", "9.9.9.9"), nil, nil)
+	second := &devicePacketConn{closed: make(chan struct{})}
+	if tracker.RoutedPacketConnection(context.Background(), second, testInboundContext("user-1", "1.1.1.1"), nil, nil) == second {
+		t.Fatal("the new source was refused")
+	}
+	select {
+	case <-first.closed:
+	case <-time.After(time.Second):
+		t.Fatal("the earlier session stayed open")
+	}
+	select {
+	case <-second.closed:
+		t.Fatal("the new session was closed")
+	default:
+	}
+	if _, ips, count := tracker.GetUserTraffic(); count != 1 || len(ips[1]) != 1 || !ips[1]["1.1.1.1"] {
+		t.Fatalf("online %v, %d sessions", ips, count)
 	}
 }

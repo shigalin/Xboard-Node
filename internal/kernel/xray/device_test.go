@@ -122,6 +122,7 @@ func TestXrayRestartKeepsDrainingSessionsAndLateSnapshots(t *testing.T) {
 	old := newTestDispatcher()
 	x.attachDispatcher(old)
 	x.configureDispatcher(old, users)
+	spendReplacements(t, x.devices, 1, "uuid-1")
 	link, _ := testLink()
 	old.innerDisp = &testInnerDispatcher{link: link}
 	if _, err := old.Dispatch(userContext(1, "1.1.1.1"), target(false)); err != nil {
@@ -215,6 +216,51 @@ func TestXrayReportsProxyHeaderSupportFromTheRunningListener(t *testing.T) {
 		x.Stop()
 		if source.ProxyHeaders != test.want {
 			t.Errorf("%s %v: source = %v, want PROXY headers %v", test.protocol, test.settings, source, test.want)
+		}
+	}
+}
+
+// spendReplacements has two IPs take each other's place as often as an account
+// may, and closes their connections. The next IP that does not fit is then
+// banned at once, which the tests of what a ban does rely on.
+func spendReplacements(t *testing.T, devices *limiter.DeviceManager, uid int, uuid string) {
+	t.Helper()
+	var leases []*limiter.DeviceLease
+	for i := range 3 {
+		lease, err := devices.Acquire(uid, uuid, []string{"203.0.113.251", "203.0.113.252"}[i%2], 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases = append(leases, lease)
+	}
+	for _, lease := range leases {
+		lease.Release()
+	}
+}
+
+// A session from a new IP takes the place, and the link of the earlier IP ends.
+func TestXrayNewSourceTakesThePlaceOfTheEarlierOne(t *testing.T) {
+	for _, udp := range []bool{false, true} {
+		ld := newTestDispatcher()
+		ld.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
+		earlier, raw := testLink()
+		ld.innerDisp = &testInnerDispatcher{link: earlier}
+		if _, err := ld.Dispatch(userContext(1, "9.9.9.9"), target(udp)); err != nil {
+			t.Fatal(err)
+		}
+		newer, kept := testLink()
+		ld.innerDisp = &testInnerDispatcher{link: newer}
+		if _, err := ld.Dispatch(userContext(1, "1.1.1.1"), target(udp)); err != nil {
+			t.Fatalf("udp %v: the new source was refused: %v", udp, err)
+		}
+		waitWriter(t, raw)
+		select {
+		case <-kept.closed:
+			t.Fatalf("udp %v: the new session was closed", udp)
+		default:
+		}
+		if ips, count := ld.GetConnectionState(); count != 1 || len(ips[1]) != 1 || !ips[1]["1.1.1.1"] {
+			t.Fatalf("udp %v: online %v, %d sessions", udp, ips, count)
 		}
 	}
 }

@@ -123,6 +123,7 @@ func TestConnTrackerRoutedConnectionRejectsWhenDeviceLimitExceeded(t *testing.T)
 		}
 		return 1, true
 	})
+	spendReplacements(t, tracker.devices, 1, "uuid-1")
 
 	first := &testConn{}
 	wrapped1 := tracker.RoutedConnection(context.Background(), first, testInboundContext("uuid-1", "1.1.1.1"), nil, nil)

@@ -46,6 +46,7 @@ func TestViolationsBeforeTheFirstBanSyncAreReported(t *testing.T) {
 		if err := s.initialSetup(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		spendReplacements(t, s.devices, 42)
 		if _, err := s.devices.Acquire(42, "", "192.0.2.1", 1); err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +73,7 @@ func TestFailedFirstBanSyncDoesNotOutliveAnUnsupportedPanel(t *testing.T) {
 		}
 		cp.first = nil
 		violate := func(user int) {
+			spendReplacements(t, s.devices, user)
 			for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
 				s.devices.Acquire(user, "", ip, 1)
 			}
@@ -83,16 +85,17 @@ func TestFailedFirstBanSyncDoesNotOutliveAnUnsupportedPanel(t *testing.T) {
 			}
 			return err != nil
 		}
-		violate(1) // before the panel answers that it has none
+		// Not user 1: the panel of this test lists an IP of it on another node.
+		violate(3) // before the panel answers that it has none
 		go s.syncDeviceBans(ctx, cp)
 		synctest.Wait()
 		violate(2)
 		time.Sleep(29 * time.Second)
-		if !refused(1) || !refused(2) {
+		if !refused(3) || !refused(2) {
 			t.Error("the node's own cooldown ended early")
 		}
 		time.Sleep(2 * time.Second)
-		if refused(1) || refused(2) {
+		if refused(3) || refused(2) {
 			t.Error("the node kept the panel's duration")
 		}
 	})
@@ -176,6 +179,7 @@ func TestDeviceBanReporterSendsLocalBreachImmediately(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 
+	spendReplacements(t, s.devices, uid)
 	lease, err := s.devices.Acquire(uid, "", "192.0.2.1", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -272,6 +276,7 @@ func TestDeviceBanFollowsASettingChangedWhileThePanelWasDown(t *testing.T) {
 
 			p.set(test.outage > 0, test.after)
 			start := time.Now()
+			spendReplacements(t, s.devices, 1)
 			_, _ = s.devices.Acquire(1, "", "192.0.2.1", 1)
 			if _, err := s.devices.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
 				t.Fatal(err)
@@ -397,5 +402,23 @@ func TestLargeWebSocketSnapshotFetchesIPAndSourceTogether(t *testing.T) {
 	s.devices.UpdatePeers(peers)
 	if ips, _, _, _ := s.devices.ObserveUser(42, peers); len(ips) != 1 || ips[0] != "192.0.2.1" {
 		t.Fatalf("local-only stale IP kept the returning client out: %v", ips)
+	}
+}
+
+// spendReplacements has two IPs take each other's place as often as an account
+// may, and closes their connections. The next IP that does not fit is then
+// banned at once, which the tests of what a ban does rely on.
+func spendReplacements(t *testing.T, devices *limiter.DeviceManager, uid int) {
+	t.Helper()
+	var leases []*limiter.DeviceLease
+	for i := range 3 {
+		lease, err := devices.Acquire(uid, "", []string{"203.0.113.251", "203.0.113.252"}[i%2], 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases = append(leases, lease)
+	}
+	for _, lease := range leases {
+		lease.Release()
 	}
 }

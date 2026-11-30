@@ -102,6 +102,7 @@ func TestLimitDispatcherTCPAndUDPShareStrictAdmission(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				ld := newTestDispatcher()
 				ld.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
+				spendReplacements(t, ld.devices, 1, "")
 				link, raw := testLink()
 				reader := link.Reader
 				ld.innerDisp = &testInnerDispatcher{link: link}

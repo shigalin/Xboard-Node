@@ -753,10 +753,16 @@ func TestMachineNodePendingHandshakeDoesNotPunishCrossNodeSnapshot(t *testing.T)
 	if s.devicePushActive.Load() || reports.Load() != 0 {
 		t.Fatal("node published legacy-looking online IPs before its handshake")
 	}
-	if _, err := s.devices.AcquireContext(ctx, 1, uuid, "198.51.100.3", 1); !errors.Is(err, limiter.ErrDeviceLimit) {
-		t.Fatalf("local limit still applies before handshake: %v", err)
+	// The local limit applies as ever: another IP takes the only place.
+	next, err := s.devices.AcquireContext(ctx, 1, uuid, "198.51.100.3", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alive, count := s.devices.Snapshot(); count != 1 || len(alive[1]) != 1 || !alive[1]["198.51.100.3"] {
+		t.Fatalf("local limit before the handshake: online %v, %d connections", alive, count)
 	}
 	lease.Release()
+	next.Release()
 }
 
 func TestMachineNodeRetriesAFailedHandshake(t *testing.T) {

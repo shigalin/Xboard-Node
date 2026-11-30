@@ -42,8 +42,23 @@ func waitClosed(t *testing.T, done <-chan struct{}) {
 	}
 }
 
+// spendReplacements has two IPs take each other's place as often as an account
+// may, and closes their connections. The next IP that does not fit is then
+// banned at once, which the tests of what a ban does rely on.
+func spendReplacements(t *testing.T, m *DeviceManager, uid int) {
+	t.Helper()
+	var leases []*DeviceLease
+	for i := 0; i <= replacementsMax; i++ {
+		leases = append(leases, mustAcquire(t, m, uid, []string{"203.0.113.251", "203.0.113.252"}[i%2], 1))
+	}
+	for _, l := range leases {
+		l.Release()
+	}
+}
+
 func TestDevicesStrictLimitKicksAndPunishesAllIPs(t *testing.T) {
 	m, now := testDeviceManager()
+	spendReplacements(t, m, 1)
 	first := mustAcquire(t, m, 1, "9.9.9.9", 1)
 	closed := make(chan struct{})
 	first.Bind(func() { close(closed); first.Release() })
@@ -79,6 +94,7 @@ func TestDeviceBanClosesSessionsAcrossNodesUntilSharedDeadline(t *testing.T) {
 	a.SetCooldown(10 * time.Minute)
 	a.ApplyDeviceBans(map[int]int64{})
 	b.ApplyDeviceBans(map[int]int64{})
+	spendReplacements(t, a, 1)
 	first := mustAcquire(t, a, 1, "192.0.2.1", 1)
 	second := mustAcquire(t, b, 1, "198.51.100.2", 1)
 	unrelated := mustAcquire(t, b, 2, "198.51.100.2", 1)
@@ -147,6 +163,7 @@ func TestDeviceBanUnconfirmedByPanelKeepsLocalCooldown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, now := testDeviceManager()
 			m.ApplyDeviceBans(map[int]int64{})
+			spendReplacements(t, m, 1)
 			mustAcquire(t, m, 1, "192.0.2.1", 1)
 			if _, err := m.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
 				t.Fatalf("over-limit connection: %v", err)
@@ -223,8 +240,11 @@ func TestDevicesDualStackAdmission(t *testing.T) {
 		t.Fatalf("online IPv6 address not reported: %v", alive[1])
 	}
 	*now = now.Add(time.Second)
-	if _, err := m.Acquire(1, "", "2001:db8:1:1::c", 2); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatal("third IPv6 address on the same /64 admitted")
+	// The third address of its family takes the place of the earliest, and the
+	// IPv4 address, which is not in its way, stays.
+	mustAcquire(t, m, 1, "2001:db8:1:1::c", 2)
+	if alive, _ = m.Snapshot(); !maps.Equal(alive[1], map[string]bool{"1.1.1.1": true, "2001:db8:1:1::b": true, "2001:db8:1:1::c": true}) {
+		t.Fatalf("after a third IPv6 address: %v", alive[1])
 	}
 
 	m, _ = testDeviceManager()
@@ -235,8 +255,9 @@ func TestDevicesDualStackAdmission(t *testing.T) {
 
 	m, _ = testDeviceManager()
 	mustAcquire(t, m, 1, "1.1.1.1", 1)
-	if _, err := m.Acquire(1, "", "2.2.2.2", 1); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatal("second IPv4 address admitted")
+	mustAcquire(t, m, 1, "2.2.2.2", 1)
+	if alive, _ = m.Snapshot(); !maps.Equal(alive[1], map[string]bool{"2.2.2.2": true}) {
+		t.Fatalf("a second IPv4 address did not take the place of the first: %v", alive[1])
 	}
 }
 
@@ -254,8 +275,13 @@ func TestDevicesConcurrentLastSlotAndLateBind(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if admitted.Load() != 1 {
+	// One holds the place, each of the next takes it from the one before, and
+	// the IP after those gets the account banned, whatever their order.
+	if admitted.Load() != 1+replacementsMax {
 		t.Fatalf("last slot won by %d IPs", admitted.Load())
+	}
+	if alive, count := m.Snapshot(); len(alive) != 0 || count != 0 {
+		t.Fatalf("the ban left %v, %d connections", alive, count)
 	}
 
 	m = NewDeviceManager(0)
@@ -283,15 +309,24 @@ func TestDevicesRebindAndInstanceIsolation(t *testing.T) {
 	if count != 1 || !alive[1]["2.2.2.2"] || alive[1]["1.1.1.1"] {
 		t.Fatalf("incorrect rebind: %v", alive)
 	}
-	mustAcquire(t, m, 1, "2.2.2.2", 1)
-	if err := l.Rebind("", "3.3.3.3", 1); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatal("rebind bypassed another live IP")
+	// A session that goes on from another IP is that IP's newcomer: it takes the
+	// place, and the other connection of the IP it left ends.
+	other := mustAcquire(t, m, 1, "2.2.2.2", 1)
+	closed := make(chan struct{})
+	other.Bind(func() { close(closed) })
+	if err := l.Rebind("", "3.3.3.3", 1); err != nil {
+		t.Fatal(err)
 	}
+	waitClosed(t, closed)
+	if alive, count = m.Snapshot(); count != 1 || !maps.Equal(alive[1], map[string]bool{"3.3.3.3": true}) {
+		t.Fatalf("after a rebind to a new IP: %v, %d", alive, count)
+	}
+	m.CloseUser(1)
 	if err := l.Rebind("", "2.2.2.2", 1); !errors.Is(err, ErrConnectionClosed) {
 		t.Fatal("revoked session was reusable")
 	}
-	other := NewDeviceManager(0)
-	mustAcquire(t, other, 1, "3.3.3.3", 1)
+	isolated := NewDeviceManager(0)
+	mustAcquire(t, isolated, 1, "3.3.3.3", 1)
 }
 
 func TestDevicesCloseByIDAndLimitReduction(t *testing.T) {
@@ -304,8 +339,10 @@ func TestDevicesCloseByIDAndLimitReduction(t *testing.T) {
 	}
 	mustAcquire(t, m, 1, "1.1.1.1", 2)
 	mustAcquire(t, m, 1, "2.2.2.2", 2)
-	if _, err := m.Acquire(1, "", "1.1.1.1", 1); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatal("existing IP bypassed reduced limit")
+	// Under a reduced limit the IP that opens a connection keeps its place.
+	mustAcquire(t, m, 1, "1.1.1.1", 1)
+	if alive, count := m.Snapshot(); count != 2 || !maps.Equal(alive[1], map[string]bool{"1.1.1.1": true}) {
+		t.Fatalf("reduced limit left %v, %d", alive, count)
 	}
 }
 
@@ -332,25 +369,25 @@ func TestDeviceScopesShareAdmissionButNotLifetimes(t *testing.T) {
 	old, next := m.NewScope(), m.NewScope()
 	mustAcquire(t, old, 1, "1.1.1.1", 2)
 	mustAcquire(t, next, 2, "2.2.2.2", 0)
-	if _, err := next.Acquire(1, "", "3.3.3.3", 1); !errors.Is(err, ErrDeviceLimit) {
-		t.Fatal("IP held through another scope was not counted")
-	}
-	if old.ActiveCount() != 0 || next.ActiveCount() != 1 {
-		t.Fatalf("active counts = %d/%d, want 0/1", old.ActiveCount(), next.ActiveCount())
+	// The IP held through the other scope counts, so the new one takes its place.
+	mustAcquire(t, next, 1, "3.3.3.3", 1)
+	if old.ActiveCount() != 0 || next.ActiveCount() != 2 {
+		t.Fatalf("active counts = %d/%d, want 0/2", old.ActiveCount(), next.ActiveCount())
 	}
 	mustAcquire(t, old, 3, "4.4.4.4", 0)
 	old.CloseAll()
-	if old.ActiveCount() != 0 || next.ActiveCount() != 1 {
+	if old.ActiveCount() != 0 || next.ActiveCount() != 2 {
 		t.Fatal("CloseAll reached leases of another scope")
 	}
-	if _, count := m.Snapshot(); count != 1 {
-		t.Fatalf("shared snapshot count = %d, want 1", count)
+	if _, count := m.Snapshot(); count != 2 {
+		t.Fatalf("shared snapshot count = %d, want 2", count)
 	}
 }
 
 func TestSnapshotPrunesIdleUsersOnlyAfterCooldown(t *testing.T) {
 	m, now := testDeviceManager()
 	mustAcquire(t, m, 2, "2.2.2.2", 0).Release()
+	spendReplacements(t, m, 1)
 	mustAcquire(t, m, 1, "1.1.1.1", 1)
 	if _, err := m.Acquire(1, "", "9.9.9.9", 1); !errors.Is(err, ErrDeviceLimit) {
 		t.Fatalf("breach admitted: %v", err)
@@ -1104,6 +1141,7 @@ func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 func TestExpectDeviceBansKeepsQueuedViolations(t *testing.T) {
 	manager := NewDeviceManager(0)
 	manager.ExpectDeviceBans()
+	spendReplacements(t, manager, 1)
 	mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	if _, err := manager.Acquire(1, "", "192.0.2.2", 1); !errors.Is(err, ErrDeviceLimit) {
 		t.Fatal(err)
@@ -1118,6 +1156,7 @@ func TestExpectDeviceBansKeepsQueuedViolations(t *testing.T) {
 func TestDeviceBansUnsupportedIsIgnoredOnceThePanelSentBans(t *testing.T) {
 	manager := NewDeviceManager(time.Second)
 	manager.ApplyDeviceBans(map[int]int64{})
+	spendReplacements(t, manager, 1)
 	mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	manager.Acquire(1, "", "192.0.2.2", 1)
 	manager.DeviceBansUnsupported()
@@ -1127,6 +1166,7 @@ func TestDeviceBansUnsupportedIsIgnoredOnceThePanelSentBans(t *testing.T) {
 	// A longer cooldown of its own does not lengthen a ban that has begun.
 	manager = NewDeviceManager(time.Hour)
 	manager.ExpectDeviceBans()
+	spendReplacements(t, manager, 1)
 	mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	manager.Acquire(1, "", "192.0.2.2", 1)
 	until := manager.users[1].banUntil
@@ -1435,6 +1475,7 @@ func pendingBans(m *DeviceManager) int {
 func TestDeviceBanLastsAsLongAsThePanelSets(t *testing.T) {
 	breach := func(m *DeviceManager, uid int) {
 		t.Helper()
+		spendReplacements(t, m, uid)
 		mustAcquire(t, m, uid, "192.0.2.1", 1)
 		if _, err := m.Acquire(uid, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
 			t.Fatalf("over-limit connection: %v", err)
@@ -1475,6 +1516,7 @@ func TestDeviceBanDurationChangeMovesOnlyBansThePanelHasNotAnswered(t *testing.T
 	start := *now
 	answered := start.Add(3 * time.Minute)
 	m.ApplyDeviceBans(map[int]int64{1: answered.UnixMilli()})
+	spendReplacements(t, m, 2)
 	mustAcquire(t, m, 2, "192.0.2.1", 1)
 	if _, err := m.Acquire(2, "", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
 		t.Fatal(err)
@@ -1510,6 +1552,7 @@ func TestDeviceBanThePanelRefusedEndsByItsSetting(t *testing.T) {
 		start := *now
 		m.ApplyDeviceBans(map[int]int64{2: start.Add(time.Hour).UnixMilli()})
 		m.SetBanDuration(test.old)
+		spendReplacements(t, m, 1)
 		mustAcquire(t, m, 1, "192.0.2.1", 1)
 		m.Acquire(1, "", "198.51.100.2", 1)
 		*now = start.Add(test.late)
@@ -1536,6 +1579,7 @@ func TestDeviceBanThatThePanelAnsweredIsNotShortened(t *testing.T) {
 	m, now := testDeviceManager()
 	m.ApplyDeviceBans(map[int]int64{})
 	m.SetBanDuration(24 * time.Hour)
+	spendReplacements(t, m, 1)
 	mustAcquire(t, m, 1, "192.0.2.1", 1)
 	m.Acquire(1, "", "198.51.100.2", 1)
 	reports, sent := m.PendingDeviceBans()
@@ -1549,10 +1593,12 @@ func TestDeviceBanThatThePanelAnsweredIsNotShortened(t *testing.T) {
 	// A violation after the report was sent is a new one, still to be reported.
 	m, now = testDeviceManager()
 	m.ApplyDeviceBans(map[int]int64{})
+	spendReplacements(t, m, 1)
 	mustAcquire(t, m, 1, "192.0.2.1", 1)
 	m.Acquire(1, "", "198.51.100.2", 1)
 	reports, sent = m.PendingDeviceBans()
 	*now = now.Add(6 * time.Minute)
+	spendReplacements(t, m, 1)
 	mustAcquire(t, m, 1, "192.0.2.1", 1)
 	m.Acquire(1, "", "198.51.100.2", 1)
 	m.AcknowledgeDeviceBans(reports, sent, time.Minute)
@@ -1567,6 +1613,7 @@ func TestDeviceBanIsReportedAfterItEndedLocally(t *testing.T) {
 		start := *now
 		m.ApplyDeviceBans(map[int]int64{})
 		m.SetBanDuration(duration)
+		spendReplacements(t, m, 1)
 		mustAcquire(t, m, 1, "192.0.2.1", 1)
 		m.Acquire(1, "", "198.51.100.2", 1)
 		*now = start.Add(24*time.Hour - time.Millisecond)
@@ -1737,10 +1784,20 @@ func TestAnAwayLeaseDoesNotMoveThePlaceOfAnotherOne(t *testing.T) {
 	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	lease.SetSource(source)
 	manager.UpdatePeers(TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
-	mustAcquire(t, manager, 1, "192.0.2.1", 1)
-	// The place of the other connection stays taken.
-	if err := lease.Rebind("", "198.51.100.2", 1); !errors.Is(err, ErrDeviceLimit) {
+	other := mustAcquire(t, manager, 1, "192.0.2.1", 1)
+	closed := make(chan struct{})
+	other.Bind(func() { close(closed) })
+	// The place of the other connection stays taken, so from another IP the
+	// lease is a newcomer: it takes that place, which is a replacement.
+	if err := lease.Rebind("", "198.51.100.2", 1); err != nil {
 		t.Fatalf("rebind = %v", err)
+	}
+	waitClosed(t, closed)
+	if alive, n := manager.Snapshot(); n != 1 || !maps.Equal(alive[1], map[string]bool{"198.51.100.2": true}) {
+		t.Fatalf("after the rebind: %v, %d", alive, n)
+	}
+	if got := manager.users[1].replacements(manager.now()); got != 1 {
+		t.Fatalf("replacements = %d", got)
 	}
 }
 
