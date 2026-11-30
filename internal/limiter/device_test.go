@@ -797,6 +797,53 @@ func TestObserveUserKeepsUplinkWhileTheIPIsOpen(t *testing.T) {
 	}
 }
 
+func TestRebindSwitchesTCPSourceWithTheLease(t *testing.T) {
+	oldIP, newIP := "192.0.2.1", "192.0.2.2"
+	oldSource := TCPSource{Port: 443, Client: netip.MustParseAddrPort(oldIP + ":1000")}
+	for name, test := range map[string]struct {
+		ip     string
+		source TCPSource
+		refuse bool
+	}{
+		"same IP":        {oldIP, TCPSource{Port: 443, Client: netip.MustParseAddrPort(oldIP + ":2000")}, false},
+		"new IP":         {newIP, TCPSource{Port: 8443, Client: netip.MustParseAddrPort(newIP + ":2000")}, false},
+		"unknown source": {newIP, TCPSource{}, false},
+		"panel refuses":  {newIP, TCPSource{Port: 443, Client: netip.MustParseAddrPort(newIP + ":2000")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager := NewDeviceManager(0)
+			lease := mustAcquire(t, manager, 1, oldIP, 1)
+			lease.SetSource(oldSource)
+			if test.refuse {
+				manager.UpdateGlobalDevices(map[int][]string{1: {oldIP}})
+				manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+					return errors.New("panel refused")
+				})
+			}
+			err := lease.RebindContext(context.Background(), "", test.ip, 1, test.source)
+			if test.refuse && !errors.Is(err, ErrDeviceHandoff) || !test.refuse && err != nil {
+				t.Fatalf("rebind returned %v", err)
+			}
+			newPeers := TCPPeers{oldSource: {Silent: time.Hour, Unanswered: 5}}
+			if test.source.Client.IsValid() {
+				newPeers[test.source] = TCPPeer{}
+			}
+			manager.CloseGone(newPeers)
+			ips, _, live, _ := manager.ObserveUser(1, newPeers)
+			switch {
+			case test.refuse:
+				if len(ips) != 0 {
+					t.Fatalf("refused flow no longer followed its old carrier: %v", ips)
+				}
+			case !slices.Equal(ips, []string{test.ip}):
+				t.Fatalf("closing the old carrier closed the rebound flow: %v", ips)
+			case test.source.Client.IsValid() != slices.Equal(live, ips):
+				t.Fatalf("rebound flow used the wrong carrier: ips %v, live %v", ips, live)
+			}
+		})
+	}
+}
+
 func TestObserveUserTellsConnectedClientsFromClientsThatAreGone(t *testing.T) {
 	manager := NewDeviceManager(0)
 	at := func(client string) TCPSource { return TCPSource{Port: 443, Client: netip.MustParseAddrPort(client)} }

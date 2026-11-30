@@ -766,15 +766,19 @@ func (l *DeviceLease) Bind(close func()) bool {
 	return true
 }
 
-// SetSource records the TCP connection that carries the lease. A rebind to
-// another one replaces it.
-func (l *DeviceLease) SetSource(source TCPSource) {
+func normalizedTCPSource(source TCPSource) TCPSource {
 	source.Client = netip.AddrPortFrom(source.Client.Addr().Unmap(), source.Client.Port())
 	if !source.Client.IsValid() || source.Port == 0 {
-		source = TCPSource{}
+		return TCPSource{}
 	}
+	return source
+}
+
+// SetSource records the TCP connection that first carries the lease. Rebind
+// changes it together with the lease's IP.
+func (l *DeviceLease) SetSource(source TCPSource) {
 	l.manager.mu.Lock()
-	l.source = source
+	l.source = normalizedTCPSource(source)
 	l.manager.mu.Unlock()
 }
 
@@ -872,14 +876,16 @@ func (m *DeviceManager) ObserveUser(userID int, peers TCPPeers) (ips []string, i
 }
 
 func (l *DeviceLease) Rebind(uuid, ip string, limit int) error {
-	return l.RebindContext(context.Background(), uuid, ip, limit)
+	return l.RebindContext(context.Background(), uuid, ip, limit, TCPSource{})
 }
 
 // RebindContext checks the replacement IP after accounting for the lease it
-// replaces. An unsuccessful cross-node check leaves the old lease in place.
-func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit int) error {
+// replaces, and switches the carrier under the same lock. An unsuccessful
+// cross-node check leaves the old lease and carrier in place.
+func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit int, source TCPSource) error {
 	m := l.manager
 	ip = deviceIP(ip)
+	source = normalizedTCPSource(source)
 	var approved *handoffCall
 	for {
 		m.mu.Lock()
@@ -926,6 +932,7 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 			l.ip = ip
 			l.activity.Store(0)
 		}
+		l.source = source
 		m.mu.Unlock()
 		return nil
 	}

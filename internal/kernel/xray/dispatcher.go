@@ -337,7 +337,7 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 		}
 		return errors.New("XUDP session user mismatch")
 	}
-	if err := writer.lease.RebindContext(ctx, credential, ip, limit); err != nil {
+	if err := writer.lease.RebindContext(ctx, credential, ip, limit, d.clientSource(ctx)); err != nil {
 		if errors.Is(err, limiter.ErrConnectionClosed) {
 			// The session already ended (kick, close or expiry) while Xray-core
 			// still caches it. Dispatching anew goes through admission again
@@ -351,7 +351,6 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 		}
 		return fmt.Errorf("XUDP admission: %w", err)
 	}
-	writer.lease.SetSource(d.clientSource(ctx))
 	return nil
 }
 
