@@ -481,8 +481,9 @@ func (w *WSClient) SendDeviceReportForNode(nodeID int, devices map[int][]string,
 	}
 
 	payload := map[string]interface{}{
-		"devices":         devices,
-		"device_sequence": sequence,
+		"devices":           devices,
+		"device_sequence":   sequence,
+		"device_handoff_v1": true,
 	}
 	if nodeID > 0 {
 		payload["node_id"] = nodeID

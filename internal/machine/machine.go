@@ -412,8 +412,9 @@ func (p *machineNodePush) SendDeviceReport(devices map[int][]string, sequence in
 		return false
 	}
 	payload := map[string]interface{}{
-		"node_id":         p.nodeID,
-		"device_sequence": sequence,
+		"node_id":           p.nodeID,
+		"device_sequence":   sequence,
+		"device_handoff_v1": true,
 	}
 	// Flatten into the standard format with node_id wrapper.
 	strDevices := make(map[string][]string, len(devices))

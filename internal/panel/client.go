@@ -449,6 +449,7 @@ func (c *Client) ReportAlive(data map[int][]string, sequence int64, fullSnapshot
 		"alive":                alive,
 		"device_sequence":      sequence,
 		"device_full_snapshot": fullSnapshot,
+		"device_handoff_v1":    true,
 	})
 }
 
