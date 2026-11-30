@@ -1,6 +1,7 @@
 package limiter
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -39,6 +40,11 @@ type deviceUser struct {
 	approved map[string]map[string]bool
 	// Last client uplink of closed connections, for IPs that are still open.
 	uplink map[string]int64
+}
+
+type deviceKey struct {
+	userID int
+	ip     string
 }
 
 type handoffKey struct {
@@ -260,7 +266,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 			m.approveLocked(u, userID, ip, approved)
 		}
 		m.nextID++
-		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, id: strconv.FormatUint(m.nextID, 36)}
+		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, number: m.nextID, id: strconv.FormatUint(m.nextID, 36)}
 		u.ips[ip]++
 		u.conns[l.id] = l
 		m.conns[l.id] = l
@@ -758,6 +764,7 @@ type DeviceLease struct {
 	uuid     string
 	ip       string
 	id       string
+	number   uint64
 	limit    int  // when the lease was acquired or last rebound
 	away     bool // the client stopped answering, so the lease does not hold its IP
 	closed   bool
@@ -836,23 +843,36 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 	}
 	m.mu.Lock()
 	var closers []func()
+	var returned []*DeviceLease
 	for _, l := range m.conns {
 		peer, _ := peers.peer(l.source)
-		u := m.users[l.userID]
 		switch {
-		case !l.away && !peer.away():
-			// The client answers, or nothing is known about it.
-		case peer.gone(), !peer.away() && !m.fitsLocked(u, l):
+		case peer.gone():
 			if closer := m.releaseLocked(l); closer != nil {
 				closers = append(closers, closer)
 			}
 		case peer.away():
-			u.leaveLocked(l)
+			m.users[l.userID].leaveLocked(l)
 			l.away = true
-		default:
-			l.away = false
-			u.ips[l.ip]++
+		case l.away:
+			returned = append(returned, l)
 		}
+	}
+	// Only after every client that left did so, and the newest first, so that the
+	// result does not depend on the order of the connections.
+	slices.SortFunc(returned, func(a, b *DeviceLease) int { return cmp.Compare(b.number, a.number) })
+	refused := make(map[deviceKey]bool) // a place taken here is not given up again below
+	for _, l := range returned {
+		u, key := m.users[l.userID], deviceKey{l.userID, l.ip}
+		if refused[key] || !m.fitsLocked(u, l) {
+			refused[key] = true
+			if closer := m.releaseLocked(l); closer != nil {
+				closers = append(closers, closer)
+			}
+			continue
+		}
+		l.away = false
+		u.ips[l.ip]++
 	}
 	m.mu.Unlock()
 	closeDevices(closers)
@@ -868,6 +888,12 @@ func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
 	if limit <= 0 || u.ips[l.ip] > 0 {
 		return true
 	}
+	away := make(map[string]bool)
+	for _, other := range u.conns {
+		if other.away {
+			away[other.ip] = true
+		}
+	}
 	var devices deviceSet
 	devices.add(l.ip)
 	for ip := range u.ips {
@@ -875,7 +901,10 @@ func (m *DeviceManager) fitsLocked(u *deviceUser, l *DeviceLease) bool {
 	}
 	if !m.globalUpdate.IsZero() && m.now().Sub(m.globalUpdate) <= globalDeviceTTL {
 		for ip := range m.global[l.userID] {
-			devices.add(ip)
+			// The snapshot can still list a client that left this node.
+			if !away[ip] {
+				devices.add(ip)
+			}
 		}
 	}
 	return devices.count() <= limit
