@@ -631,6 +631,69 @@ func TestDeviceAdmissionWakesTheReviewerForThatUser(t *testing.T) {
 	}
 }
 
+// A panel at some distance that lets a newcomer in two seconds after its first
+// request, or when the earlier IP is gone.
+type distantPanel struct {
+	checkSource
+	roundTrip, free time.Duration
+	first           time.Time
+	asked           int
+}
+
+func (p *distantPanel) AdmitDevice(ctx context.Context, _ int, _ string, _ []string) (panel.DeviceHandoffDecision, error) {
+	travel := func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.roundTrip / 2):
+			return nil
+		}
+	}
+	if err := travel(); err != nil {
+		return panel.DeviceHandoffDecision{}, err
+	}
+	p.asked++
+	if p.first.IsZero() {
+		p.first = time.Now()
+	}
+	decision := panel.DeviceHandoffDecision{Decision: "allow"}
+	if remaining := p.free - time.Since(p.first); remaining > 0 {
+		decision = panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: (2*time.Second - time.Since(p.first)).Milliseconds()}
+	}
+	return decision, travel()
+}
+
+// The answer must arrive within the three seconds a connection waits, also if
+// the panel is far away, and soon if a place gets free before the two seconds.
+func TestDeviceAdmissionAsksWhenThePanelWillAnswer(t *testing.T) {
+	for _, roundTrip := range []time.Duration{2 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond, 400 * time.Millisecond, 500 * time.Millisecond, 600 * time.Millisecond} {
+		for _, free := range []time.Duration{2 * time.Second, time.Second, 300 * time.Millisecond} {
+			synctest.Test(t, func(t *testing.T) {
+				p := &distantPanel{roundTrip: roundTrip, free: free}
+				s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoffWake: make(chan struct{}, 1)}
+				s.setDeviceHandoff(p)
+				s.devices.UpdateGlobalDevices(map[int][]string{42: {"192.0.2.1"}})
+				start := time.Now()
+				_, err := s.devices.AcquireContext(context.Background(), 42, "", "198.51.100.2", 1)
+				took := time.Since(start)
+				latest := free + 2*roundTrip + admissionPollInterval
+				if free == 2*time.Second {
+					latest = free + 3*roundTrip/2 + time.Millisecond
+				} else if free == time.Second {
+					latest = free + 5*roundTrip/2 + admissionPollInterval
+				}
+				if err != nil || took > latest || took >= 3*time.Second {
+					t.Errorf("round trip %v, free after %v: %v after %v (latest %v), %d requests", roundTrip, free, err, took, latest, p.asked)
+				}
+				if most := 2 + int(free/admissionPollInterval); p.asked > most {
+					t.Errorf("round trip %v, free after %v: %d requests", roundTrip, free, p.asked)
+				}
+				synctest.Wait()
+			})
+		}
+	}
+}
+
 func TestDeviceCheckInstantDoesNotDriftWithASlowResponse(t *testing.T) {
 	source := &checkSource{checks: []panel.DeviceHandoffCheck{{ID: "check", UserID: 1, NextMS: 30000}}}
 	s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoff: source}

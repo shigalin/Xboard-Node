@@ -693,6 +693,40 @@ func TestApprovalFollowsRemoteIPsFromSnapshotToSnapshot(t *testing.T) {
 	}
 }
 
+// Both addresses of a device arrive together while another node still reports
+// the earlier ones. The answer about one must not cost the other a second
+// request, which a slow panel could not answer in time.
+func TestSlowPanelAdmitsBothAddressesOfADevice(t *testing.T) {
+	for _, roundTrip := range []time.Duration{50 * time.Millisecond, 400 * time.Millisecond, 600 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			m := NewDeviceManager(0)
+			m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "2001:db8:a::1"}})
+			m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+				// The panel waits two seconds before it allows the newcomer.
+				select {
+				case <-time.After(2*time.Second + roundTrip):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			results := make(chan error, 2)
+			for _, ip := range []string{"198.51.100.2", "2001:db8:b::2"} {
+				go func() {
+					_, err := m.Acquire(1, "", ip, 1)
+					results <- err
+				}()
+			}
+			for range 2 {
+				if err := <-results; err != nil {
+					t.Errorf("round trip %v: %v", roundTrip, err)
+				}
+			}
+			synctest.Wait()
+		})
+	}
+}
+
 // The newcomer can use several nodes at once. Another node reporting it during
 // the wait is not another device, so the answer still counts.
 func TestReplacementApprovalCoversTheNewcomerOnOtherNodes(t *testing.T) {

@@ -68,10 +68,12 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	s.devices.SetDeviceHandoff(func(ctx context.Context, userID int, ip string, local []string) error {
 		wokeReviewer := false
 		for {
+			asked := time.Now()
 			result, err := cp.AdmitDevice(ctx, userID, ip, local)
 			if err != nil {
 				return err
 			}
+			roundTrip := time.Since(asked)
 			switch result.Decision {
 			case "allow":
 				s.wakeDeviceHandoff(userID)
@@ -86,8 +88,7 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 					s.wakeDeviceHandoff(userID)
 					wokeReviewer = true
 				}
-				delay := time.Duration(result.RemainingMS) * time.Millisecond
-				timer := time.NewTimer(max(time.Millisecond, min(200*time.Millisecond, delay)))
+				timer := time.NewTimer(admissionPoll(time.Duration(result.RemainingMS)*time.Millisecond, roundTrip))
 				select {
 				case <-ctx.Done():
 					timer.Stop()
@@ -99,6 +100,22 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 			}
 		}
 	})
+}
+
+const admissionPollInterval = 200 * time.Millisecond
+
+// admissionPoll returns how long to wait before asking again about a connection
+// that the panel lets in after the remaining time, or earlier if a place gets
+// free. A question that arrives shortly before the end costs another round trip,
+// which a slow panel's answer may not leave. So if the end comes before the
+// answer to the next question could be acted on, ask once, to arrive after it.
+func admissionPoll(remaining, roundTrip time.Duration) time.Duration {
+	if remaining > admissionPollInterval+roundTrip {
+		return admissionPollInterval
+	}
+	// The panel stated the remaining time half a round trip ago, and the next
+	// question takes as long. Leave half of that for an uneven connection.
+	return max(time.Millisecond, remaining-roundTrip/2)
 }
 
 // wakeDeviceHandoff has the reviewer answer about these users, and about those

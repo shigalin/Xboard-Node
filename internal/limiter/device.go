@@ -543,13 +543,18 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 			admission.replaced[victim] = true
 		}
 		admission.local = slices.DeleteFunc(admission.local, func(ip string) bool { return admission.replaced[ip] })
+		slices.Sort(admission.local)
 		local = deviceSet{}
 		for _, existing := range admission.local {
 			local.add(existing)
 		}
 		local.add(ip)
 	}
-	if approved != nil && approved.key.owner == u && approved.key.revision == u.admissionRevision && approved.key.local == handoffLocalKey(admission.local) {
+	// Closing IPs takes an answer about the ones that stay open. A connection
+	// that closes nothing only has to fit, as above: the other address of the
+	// same device may have been admitted meanwhile.
+	if approved != nil && approved.key.owner == u && approved.key.revision == u.admissionRevision &&
+		(len(admission.replaced) == 0 || approved.key.local == handoffLocalKey(admission.local)) {
 		admission.approved = approved
 	}
 	if !m.handoffPending && !m.globalUpdate.IsZero() && now.Sub(m.globalUpdate) <= globalDeviceTTL {
