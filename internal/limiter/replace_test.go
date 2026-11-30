@@ -3,6 +3,7 @@ package limiter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -49,7 +50,7 @@ func TestANewIPTakesThePlaceOfTheEarlierOne(t *testing.T) {
 	}
 	// More connections of the new IP are no further replacements.
 	mustAcquire(t, m, 1, "198.51.100.2", 1)
-	if got := m.users[1].replacements(m.now()); got != 1 {
+	if got := m.users[1].replacements(m.now(), false); got != 1 {
 		t.Fatalf("replacements = %d", got)
 	}
 }
@@ -118,10 +119,12 @@ func TestWithSeveralDevicesTheLeastRecentOneIsReplaced(t *testing.T) {
 		if got := online(m, 1); !slices.Equal(got, []string{"192.0.2.1", "198.51.100.9"}) {
 			t.Errorf("handoff %v: the device that sent data last was replaced: online %v", handoff, got)
 		}
-		// A third replacement is a ban for them as well.
-		mustAcquire(t, m, 1, "192.0.2.2", 2)
-		if _, err := m.Acquire(1, "", "192.0.2.3", 2); !errors.Is(err, ErrDeviceLimit) {
-			t.Errorf("handoff %v: third replacement: %v", handoff, err)
+		// Two replacements for each device allowed, one more is a ban.
+		for _, ip := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.4"} {
+			mustAcquire(t, m, 1, ip, 2)
+		}
+		if _, err := m.Acquire(1, "", "192.0.2.5", 2); !errors.Is(err, ErrDeviceLimit) {
+			t.Errorf("handoff %v: fifth replacement: %v", handoff, err)
 		}
 	}
 }
@@ -148,12 +151,12 @@ func TestAReplacementWaitsForThePanelsAnswer(t *testing.T) {
 			t.Fatalf("asked the panel about %v", asked)
 		}
 		if allowed {
-			if err != nil || !earlier.closed || m.users[1].replacements(m.now()) != 1 {
+			if err != nil || !earlier.closed || m.users[1].replacements(m.now(), false) != 1 {
 				t.Fatalf("allowed: %v, earlier closed %v", err, earlier.closed)
 			}
 			continue
 		}
-		if !errors.Is(err, ErrDeviceHandoff) || earlier.closed || m.users[1].replacements(m.now()) != 0 {
+		if !errors.Is(err, ErrDeviceHandoff) || earlier.closed || m.users[1].replacements(m.now(), false) != 0 {
 			t.Fatalf("denied: %v, earlier closed %v", err, earlier.closed)
 		}
 		if got := online(m, 1); !slices.Equal(got, []string{"192.0.2.1"}) {
@@ -165,16 +168,22 @@ func TestAReplacementWaitsForThePanelsAnswer(t *testing.T) {
 // Replacements count while they are inside the window, also if every
 // connection closed meanwhile, and are forgotten with the user afterwards.
 func TestReplacementsOutliveTheConnectionsForTheWindow(t *testing.T) {
-	m, now := testDeviceManager()
-	mustAcquire(t, m, 1, "192.0.2.1", 1)
-	mustAcquire(t, m, 1, "198.51.100.2", 1).Release()
-	m.Snapshot()
-	if m.users[1] == nil || m.users[1].replacements(*now) != 1 {
-		t.Fatal("a replacement was forgotten when the connections closed")
-	}
-	*now = now.Add(replacementWindow)
-	if m.Snapshot(); m.users[1] != nil {
-		t.Fatal("the user was kept after the window")
+	for _, v6 := range []bool{false, true} {
+		m, now := testDeviceManager()
+		earlier, newcomer := "192.0.2.1", "198.51.100.2"
+		if v6 {
+			earlier, newcomer = "2001:db8:a::1", "2001:db8:b::2"
+		}
+		mustAcquire(t, m, 1, earlier, 1)
+		mustAcquire(t, m, 1, newcomer, 1).Release()
+		m.Snapshot()
+		if m.users[1] == nil || m.users[1].replacements(*now, v6) != 1 || m.users[1].replacements(*now, !v6) != 0 {
+			t.Fatal("a replacement was forgotten when the connections closed")
+		}
+		*now = now.Add(replacementWindow)
+		if m.Snapshot(); m.users[1] != nil {
+			t.Fatal("the user was kept after the window")
+		}
 	}
 }
 
@@ -345,7 +354,7 @@ func TestExistingIPDoesNotSpendAReplacementAfterLimitDrops(t *testing.T) {
 	}
 	m.ClearGlobalDevices()
 	mustAcquire(t, m, 1, "192.0.2.1", 1).Release()
-	if first.closed || !second.closed || m.users[1].replacements(m.now()) != 0 {
+	if first.closed || !second.closed || m.users[1].replacements(m.now(), false) != 0 {
 		t.Fatal("reducing the limit should keep the connecting IP without spending a replacement")
 	}
 }
@@ -484,4 +493,109 @@ func TestReplacementRecheckUsesTheOriginalAdmissionDeadline(t *testing.T) {
 			t.Error("an expired recheck replaced a connected device")
 		}
 	})
+}
+
+// Both addresses of a device move with every network change. Only the third
+// change within the window is a ban, as for a device with one address.
+func TestBothAddressesOfADeviceAreOneNetworkChange(t *testing.T) {
+	a4, a6, b4, b6 := "192.0.2.1", "2001:db8:a::1", "198.51.100.2", "2001:db8:b::2"
+	for _, test := range []struct {
+		name string
+		a, b []string
+	}{
+		{"IPv4", []string{a4}, []string{b4}},
+		{"IPv6", []string{a6}, []string{b6}},
+		{"IPv4 first", []string{a4, a6}, []string{b4, b6}},
+		{"IPv6 first", []string{a6, a4}, []string{b6, b4}},
+		{"one network without IPv6", []string{a4, a6}, []string{b4}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, now := testDeviceManager()
+			m.ExpectDeviceBans()
+			for _, network := range [][]string{test.a, test.b, test.a} {
+				for _, ip := range network {
+					mustAcquire(t, m, 1, ip, 1)
+				}
+				*now = now.Add(15 * time.Second)
+			}
+			if pendingBans(m) != 0 {
+				t.Fatal("two network changes were a ban")
+			}
+			if _, err := m.Acquire(1, "", test.b[0], 1); !errors.Is(err, ErrDeviceLimit) || pendingBans(m) != 1 {
+				t.Fatalf("third network change: %v, %d bans", err, pendingBans(m))
+			}
+		})
+	}
+}
+
+// The IP replaced can belong to a device that only receives. It then replaces
+// the next one, so a single network change can take as many replacements as
+// devices are allowed. Nothing left behind is noticed as gone here.
+func TestDevicesWithinTheLimitSurviveTwoNetworkChanges(t *testing.T) {
+	for limit := 1; limit <= 5; limit++ {
+		for _, dual := range []bool{false, true} {
+			m, now := testDeviceManager()
+			m.ExpectDeviceBans()
+			clock := int64(0)
+			use := func(network, device int) {
+				ips := []string{fmt.Sprintf("192.0.%d.%d", network, device+1)}
+				if dual {
+					ips = append(ips, fmt.Sprintf("2001:db8:%d::%d", network, device+1))
+				}
+				for _, ip := range ips {
+					l := mustAcquire(t, m, 1, ip, limit)
+					clock++
+					l.opened = clock
+					l.activity.Store(clock)
+				}
+				*now = now.Add(time.Second)
+			}
+			// Device 0 moves, and was used last before it does.
+			round := func(network int) {
+				if network > 0 {
+					use(network, 0)
+				}
+				for device := limit - 1; device > 0; device-- {
+					use(0, device)
+				}
+				if network == 0 {
+					use(network, 0)
+				}
+			}
+			round(0)
+			replaced := 0
+			for _, network := range []int{1, 2} {
+				round(network)
+				use(network, 0)
+				replaced = m.users[1].replacements(*now, false)
+			}
+			if pendingBans(m) != 0 {
+				t.Fatalf("limit %d, dual %v: two network changes were a ban", limit, dual)
+			}
+			// The scenario must need more than the two that were allowed before.
+			if limit > 2 && replaced <= 2 {
+				t.Fatalf("limit %d, dual %v: only %d replacements", limit, dual, replaced)
+			}
+		}
+	}
+}
+
+// Devices beyond the limit replace each other with every connection.
+func TestOneDeviceTooManyIsABan(t *testing.T) {
+	for limit := 1; limit <= 5; limit++ {
+		for _, family := range []string{"192.0.2.%d", "2001:db8::%d"} {
+			m, _ := testDeviceManager()
+			m.ExpectDeviceBans()
+			for n := range limit + replacementsPerDevice*limit {
+				mustAcquire(t, m, 1, fmt.Sprintf(family, n%(limit+1)+1), limit)
+				if pendingBans(m) != 0 {
+					t.Fatalf("limit %d: banned by connection %d", limit, n+1)
+				}
+			}
+			next := (limit+replacementsPerDevice*limit)%(limit+1) + 1
+			if _, err := m.Acquire(1, "", fmt.Sprintf(family, next), limit); !errors.Is(err, ErrDeviceLimit) || pendingBans(m) != 1 {
+				t.Fatalf("limit %d: %v, %d bans", limit, err, pendingBans(m))
+			}
+		}
+	}
 }

@@ -48,7 +48,7 @@ func waitClosed(t *testing.T, done <-chan struct{}) {
 func spendReplacements(t *testing.T, m *DeviceManager, uid int) {
 	t.Helper()
 	var leases []*DeviceLease
-	for i := 0; i <= replacementsMax; i++ {
+	for i := 0; i <= replacementsPerDevice; i++ {
 		leases = append(leases, mustAcquire(t, m, uid, []string{"203.0.113.251", "203.0.113.252"}[i%2], 1))
 	}
 	for _, l := range leases {
@@ -277,7 +277,7 @@ func TestDevicesConcurrentLastSlotAndLateBind(t *testing.T) {
 	wg.Wait()
 	// One holds the place, each of the next takes it from the one before, and
 	// the IP after those gets the account banned, whatever their order.
-	if admitted.Load() != 1+replacementsMax {
+	if admitted.Load() != 1+replacementsPerDevice {
 		t.Fatalf("last slot won by %d IPs", admitted.Load())
 	}
 	if alive, count := m.Snapshot(); len(alive) != 0 || count != 0 {
@@ -1278,9 +1278,11 @@ func TestDeviceHandoffRequestsOfOneUserAreLimited(t *testing.T) {
 			ctx = context.Background()
 			go connect(1, "10.2.0.1")
 			if outcome == "approved" {
-				// Nothing is left of requests that were approved. Some devices
-				// were admitted, so this one now exceeds the limit on this node.
-				if err := <-results; !errors.Is(err, ErrDeviceLimit) {
+				// Nothing is left of requests that were approved. The IPs beyond
+				// the limit, as many as the cap allows in addition to it, replaced
+				// others, which is a ban if those are too many for the limit.
+				banned := maxHandoffCalls > replacementsPerDevice*limit
+				if err := <-results; errors.Is(err, ErrDeviceLimit) != banned || (!banned && err != nil) {
 					t.Fatalf("limit %d after approval: %v", limit, err)
 				}
 				manager.mu.Lock()
@@ -1804,7 +1806,7 @@ func TestAnAwayLeaseDoesNotMoveThePlaceOfAnotherOne(t *testing.T) {
 	if alive, n := manager.Snapshot(); n != 1 || !maps.Equal(alive[1], map[string]bool{"198.51.100.2": true}) {
 		t.Fatalf("after the rebind: %v, %d", alive, n)
 	}
-	if got := manager.users[1].replacements(manager.now()); got != 1 {
+	if got := manager.users[1].replacements(manager.now(), false); got != 1 {
 		t.Fatalf("replacements = %d", got)
 	}
 }

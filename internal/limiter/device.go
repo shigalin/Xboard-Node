@@ -42,7 +42,7 @@ type deviceUser struct {
 	uplink map[string]int64
 	// When a new IP took the place of an earlier one under this limit.
 	replacementLimit  int
-	replacedAt        []time.Time
+	replacedAt        []deviceReplacement
 	admissionRevision uint64 // invalidate evidence and in-flight decisions when the limit changes
 }
 
@@ -50,13 +50,25 @@ type deviceUser struct {
 // earlier one instead of being refused: a phone that changed networks cannot
 // close the connections it left behind, and until their client is found to be
 // gone they look like a second device. Devices in use at the same time take
-// each other's place with every connection they open, a single device only as
-// often as it changes networks, so the third replacement within the window is
-// a ban. Both numbers are the user's decision.
+// each other's place with every connection they open, devices that fit the
+// limit only when one of them changes networks, so too many replacements
+// within the window are a ban.
+//
+// What counts is an IP, not a device, so one network change can be several
+// replacements. Both addresses of a device move, so each family is counted on
+// its own. And the IP replaced can belong to a device still in use, which then
+// replaces the next one, until the IP left behind is replaced: up to as many
+// replacements as devices are allowed. Two network changes within the window
+// are thus no ban, with any limit. Both numbers are the user's decision.
 const (
-	replacementWindow = 60 * time.Second
-	replacementsMax   = 2 // within the window; one more is a ban
+	replacementWindow     = 60 * time.Second
+	replacementsPerDevice = 2 // of the limit, within the window; one more is a ban
 )
+
+type deviceReplacement struct {
+	at time.Time
+	v6 bool
+}
 
 type deviceKey struct {
 	userID int
@@ -335,7 +347,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 		}
 		// Only now that the connection is admitted: a refusal by the panel
 		// must not cost the earlier device its connections.
-		closers = m.replaceLocked(u, admission, nil)
+		closers = m.replaceLocked(u, ip, admission, nil)
 		m.nextID++
 		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, number: m.nextID, id: strconv.FormatUint(m.nextID, 36)}
 		l.opened = time.Since(deviceActivityStart).Nanoseconds()
@@ -558,7 +570,7 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 	}
 	// A panel refusal leaves the earlier IP connected and does not count as a
 	// replacement, including when admitting it would have started a ban.
-	if admission.replacement && u.replacements(now) >= replacementsMax {
+	if admission.replacement && u.replacements(now, countedIPv6(ip).IsValid()) >= replacementsPerDevice*limit {
 		return admission, m.banLocked(uid, u, now), true, ErrDeviceLimit
 	}
 	return admission, nil, false, nil
@@ -652,11 +664,12 @@ func (u *deviceUser) resetAdmissionEvidence() {
 	u.approved = nil
 }
 
-// replacements counts the replacements still inside the window.
-func (u *deviceUser) replacements(now time.Time) int {
+// replacements counts the replacements of an address family that are still
+// inside the window.
+func (u *deviceUser) replacements(now time.Time, v6 bool) int {
 	n := 0
-	for _, at := range u.replacedAt {
-		if now.Sub(at) < replacementWindow {
+	for _, r := range u.replacedAt {
+		if r.v6 == v6 && now.Sub(r.at) < replacementWindow {
 			n++
 		}
 	}
@@ -665,7 +678,7 @@ func (u *deviceUser) replacements(now time.Time) int {
 
 // replaceLocked closes the connections of the replaced IPs, except the one
 // that is moving to the new IP itself, and records the replacement.
-func (m *DeviceManager) replaceLocked(u *deviceUser, admission deviceAdmission, keep *DeviceLease) []func() {
+func (m *DeviceManager) replaceLocked(u *deviceUser, ip string, admission deviceAdmission, keep *DeviceLease) []func() {
 	if len(admission.replaced) == 0 {
 		return nil
 	}
@@ -679,7 +692,10 @@ func (m *DeviceManager) replaceLocked(u *deviceUser, admission deviceAdmission, 
 	}
 	if admission.replacement {
 		now := m.now()
-		u.replacedAt = append(slices.DeleteFunc(u.replacedAt, func(at time.Time) bool { return now.Sub(at) >= replacementWindow }), now)
+		u.replacedAt = append(
+			slices.DeleteFunc(u.replacedAt, func(r deviceReplacement) bool { return now.Sub(r.at) >= replacementWindow }),
+			deviceReplacement{at: now, v6: countedIPv6(ip).IsValid()},
+		)
 	}
 	return closers
 }
@@ -876,7 +892,7 @@ func (m *DeviceManager) Snapshot() (map[int]map[string]bool, int) {
 	for uid, u := range m.users {
 		if len(u.ips) == 0 {
 			// Replacements still inside their window count towards a ban.
-			if len(u.conns) == 0 && !now.Before(u.banUntil) && u.replacements(now) == 0 && m.handoffPlaces[uid] == 0 {
+			if len(u.conns) == 0 && !now.Before(u.banUntil) && u.replacements(now, false) == 0 && u.replacements(now, true) == 0 && m.handoffPlaces[uid] == 0 {
 				delete(m.users, uid)
 			}
 			continue
@@ -1304,7 +1320,7 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 			m.approveLocked(u, l.userID, ip, admission.approved)
 		}
 		// The lease itself moves to the new IP; the others of a replaced IP end.
-		closers = m.replaceLocked(u, admission, l)
+		closers = m.replaceLocked(u, ip, admission, l)
 		// Add first: rebinding the only lease to its own IP keeps the approval.
 		u.ips[ip]++
 		u.leaveLocked(l)
