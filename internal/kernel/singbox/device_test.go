@@ -103,7 +103,7 @@ func TestSingBoxRestartKeepsDrainingConnsAndSnapshots(t *testing.T) {
 
 func TestSingBoxUplinkActivityForDeviceHandoff(t *testing.T) {
 	tracker := NewConnTracker(nil)
-	tracker.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	tracker.devices.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", nil })
 	tracker.SetUserMap(map[string]int{"user-1": 1})
 	tracker.SetDeviceLimitFunc(func(string) (int, bool) { return 1, true })
 	raw, peer := net.Pipe()

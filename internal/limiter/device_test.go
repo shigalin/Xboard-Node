@@ -444,7 +444,7 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 
 	var permitted bool
 	var calls int
-	manager.SetDeviceHandoff(func(_ context.Context, uid int, ip string, local []string) error {
+	manager.SetDeviceHandoff(func(_ context.Context, uid int, ip string, local []string) (string, error) {
 		calls++
 		if uid != 1 || ip != "198.51.100.2" || len(local) != 0 {
 			t.Fatalf("incorrect handoff: %d %s %v", uid, ip, local)
@@ -455,9 +455,9 @@ func TestDeviceHandoffDoesNotKickWhilePanelReviews(t *testing.T) {
 			t.Fatalf("old lease was disturbed during review: %v, %v", ips, active)
 		}
 		if !permitted {
-			return errors.New("temporary slot is occupied")
+			return "", errors.New("temporary slot is occupied")
 		}
-		return nil
+		return "", nil
 	})
 	lease.MarkActivity()
 	if err := lease.Rebind("", "198.51.100.2", 1); !errors.Is(err, ErrDeviceHandoff) {
@@ -498,13 +498,21 @@ func TestDeviceHandoffRechecksLimitAfterApproval(t *testing.T) {
 		}
 		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.4"}})
 		waiting, allow := make(chan struct{}), make(chan struct{})
-		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+		calls := 0
+		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, local []string) (string, error) {
+			calls++
+			if calls > 1 {
+				if !slices.Equal(local, []string{"192.0.2.1"}) {
+					return "", fmt.Errorf("updated proposal: %v", local)
+				}
+				return "", nil
+			}
 			close(waiting)
 			select {
 			case <-allow:
-				return nil
+				return "", nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return "", ctx.Err()
 			}
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -530,8 +538,8 @@ func TestDeviceHandoffRechecksLimitAfterApproval(t *testing.T) {
 		err := <-done
 		cancel()
 		ips, _ := m.Snapshot()
-		if err != nil || len(ips[1]) != 2 || pendingBans(m) != 0 {
-			t.Errorf("rebind=%v: after raising limit: err=%v, ips=%v, bans=%d", rebind, err, ips[1], pendingBans(m))
+		if err != nil || len(ips[1]) != 2 || pendingBans(m) != 0 || calls != 2 {
+			t.Errorf("rebind=%v: after raising limit: err=%v, ips=%v, bans=%d, requests=%d", rebind, err, ips[1], pendingBans(m), calls)
 		}
 	}
 }
@@ -545,8 +553,8 @@ func TestDeviceAdmissionDoesNotUseItsOwnStaleSnapshotIP(t *testing.T) {
 			own = users
 		}
 		m.UpdateDeviceSnapshot(users, own)
-		m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
-			return errors.New("panel unavailable")
+		m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+			return "", errors.New("panel unavailable")
 		})
 		_, err := m.Acquire(1, "", "192.0.2.2", 1)
 		if local && err != nil || !local && !errors.Is(err, ErrDeviceHandoff) {
@@ -556,28 +564,29 @@ func TestDeviceAdmissionDoesNotUseItsOwnStaleSnapshotIP(t *testing.T) {
 }
 
 func TestDeviceHandoffAsksAgainAfterLimitDrops(t *testing.T) {
-	m := NewDeviceManager(0)
-	limits := New()
-	m.SetDeviceLimiter(limits)
-	m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.2"}})
-	setLimit := func(limit int) {
-		limits.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: limit}})
-	}
-	setLimit(2)
-	var calls atomic.Int32
-	denied := errors.New("panel refused under the lower limit")
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
-		if calls.Add(1) == 1 {
-			setLimit(1)
-			return nil
+	for _, disconnected := range []bool{false, true} {
+		m := NewDeviceManager(0)
+		m.ExpectDeviceBans()
+		m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 2}})
+		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.2"}})
+		var calls atomic.Int32
+		denied := errors.New("panel refused under the lower limit")
+		m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+			if calls.Add(1) == 1 {
+				m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
+				if disconnected {
+					m.ClearGlobalDevices()
+				}
+				return "", nil
+			}
+			return "", denied
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, err := m.AcquireContext(ctx, 1, "", "192.0.2.3", 2)
+		cancel()
+		if !errors.Is(err, denied) || calls.Load() != 2 || pendingBans(m) != 0 {
+			t.Fatalf("after lowering limit (disconnected=%v): requests=%d, err=%v, bans=%d", disconnected, calls.Load(), err, pendingBans(m))
 		}
-		return denied
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := m.AcquireContext(ctx, 1, "", "192.0.2.3", 2)
-	if !errors.Is(err, denied) || calls.Load() != 2 || pendingBans(m) != 0 {
-		t.Fatalf("after lowering limit: requests=%d, err=%v, bans=%d", calls.Load(), err, pendingBans(m))
 	}
 }
 
@@ -586,11 +595,11 @@ func TestDeviceHandoffDoesNotReuseAnApprovalUnderAStricterLimit(t *testing.T) {
 	m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.2"}})
 	var calls atomic.Int32
 	refused := errors.New("refused under current limit")
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		if calls.Add(1) == 1 {
-			return nil
+			return "", nil
 		}
-		return refused
+		return "", refused
 	})
 	mustAcquire(t, m, 1, "192.0.2.3", 2)
 	mustAcquire(t, m, 1, "192.0.2.3", 2)
@@ -608,16 +617,16 @@ func TestDeviceHandoffDoesNotJoinARequestMadeUnderAnotherLimit(t *testing.T) {
 	entered, allow := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	refused := errors.New("refused under current limit")
-	m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+	m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) (string, error) {
 		if calls.Add(1) > 1 {
-			return refused
+			return "", refused
 		}
 		close(entered)
 		select {
 		case <-allow:
-			return nil
+			return "", nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -647,13 +656,13 @@ func TestDeviceHandoffConnectionsShareOnePanelRequest(t *testing.T) {
 		manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}, 2: {"192.0.2.1"}})
 		answer := make(chan error)
 		calls := make(chan int, 100)
-		manager.SetDeviceHandoff(func(ctx context.Context, uid int, _ string, _ []string) error {
+		manager.SetDeviceHandoff(func(ctx context.Context, uid int, _ string, _ []string) (string, error) {
 			calls <- uid
 			select {
 			case err := <-answer:
-				return err
+				return "", err
 			case <-ctx.Done():
-				return ctx.Err()
+				return "", ctx.Err()
 			}
 		})
 		results := make(chan error, 50)
@@ -717,10 +726,10 @@ func TestDeviceHandoffAbandonedRequestIsCancelledAndNotReused(t *testing.T) {
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 	started := make(chan context.Context, 1)
 	finish := make(chan struct{})
-	manager.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+	manager.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) (string, error) {
 		started <- ctx
 		<-finish
-		return ctx.Err()
+		return "", ctx.Err()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -755,7 +764,7 @@ func TestDeviceHandoffApprovalDoesNotCoverNewerIPs(t *testing.T) {
 	manager.ApplyDeviceBans(map[int]int64{})
 	var calls int
 	var denied error
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return denied })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", denied })
 	connect := func(snapshot []string, wantCalls int, allowed bool) {
 		t.Helper()
 		manager.UpdateGlobalDevices(map[int][]string{1: snapshot})
@@ -785,26 +794,22 @@ func TestDeviceHandoffApprovalDoesNotCoverNewerIPs(t *testing.T) {
 	}
 }
 
-func TestDeviceHandoffApprovalExcludesIPsThatArriveDuringTheRequest(t *testing.T) {
+func TestDeviceHandoffChecksRemoteIPsThatArriveDuringTheRequest(t *testing.T) {
 	manager := NewDeviceManager(0)
 	manager.ApplyDeviceBans(map[int]int64{})
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 	var calls int
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	denied := errors.New("the extra slot is already occupied")
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		calls++
-		manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}})
-		return nil
+		if calls == 1 {
+			manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}})
+			return "", nil
+		}
+		return "", denied
 	})
-	for want := 1; want <= 3; want++ {
-		lease, err := manager.Acquire(1, "", "198.51.100.2", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lease.Release()
-		// The second request starts with both IPs known, so the third is not needed.
-		if calls != min(want, 2) {
-			t.Fatalf("connection %d: %d panel requests", want, calls)
-		}
+	if _, err := manager.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, denied) || calls != 2 || pendingBans(manager) != 0 {
+		t.Fatalf("requests=%d, pending bans=%d, error=%v", calls, pendingBans(manager), err)
 	}
 }
 
@@ -816,10 +821,10 @@ func TestDeviceHandoffRequestsAreSharedOnlyForTheSameQuestion(t *testing.T) {
 	type question struct{ ip, local string }
 	asked := make(chan question, 10)
 	release := make(chan struct{})
-	manager.SetDeviceHandoff(func(_ context.Context, _ int, ip string, local []string) error {
+	manager.SetDeviceHandoff(func(_ context.Context, _ int, ip string, local []string) (string, error) {
 		asked <- question{ip, fmt.Sprint(local)}
 		<-release
-		return nil
+		return "", nil
 	})
 	var done sync.WaitGroup
 	for _, ask := range []func() error{
@@ -851,7 +856,7 @@ func TestDeviceHandoffApprovalEndsWithItsConnectionsAndCoversLocalIPs(t *testing
 	manager := NewDeviceManager(0)
 	manager.ApplyDeviceBans(map[int]int64{})
 	var calls int
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", nil })
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.5"}})
 	first := mustAcquire(t, manager, 1, "198.51.100.2", 2)
 	other := mustAcquire(t, manager, 1, "192.0.2.9", 2)
@@ -878,9 +883,9 @@ func TestDeviceHandoffApprovesBothAddressesOfADevice(t *testing.T) {
 	manager := NewDeviceManager(0)
 	manager.ApplyDeviceBans(map[int]int64{})
 	var asked []string
-	manager.SetDeviceHandoff(func(_ context.Context, _ int, ip string, _ []string) error {
+	manager.SetDeviceHandoff(func(_ context.Context, _ int, ip string, _ []string) (string, error) {
 		asked = append(asked, ip)
-		return nil
+		return "", nil
 	})
 	snapshot := []string{"192.0.2.1", "198.51.100.2", "2001:db8::2"}
 	manager.UpdateGlobalDevices(map[int][]string{1: snapshot})
@@ -926,13 +931,13 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 	manager.ApplyDeviceBans(map[int]int64{})
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 	var calls int
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", nil })
 	// A connection that has not yet picked up its answer.
 	manager.mu.Lock()
 	user := &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
 	user.setReplacementLimit(1)
 	manager.users[1] = user
-	call := manager.joinHandoffLocked(context.Background(), user, 1, "198.51.100.2", nil, 1)
+	call := manager.joinHandoffLocked(context.Background(), user, 1, "198.51.100.2", deviceAdmission{deviceCount: 2}, 1)
 	manager.mu.Unlock()
 	<-call.done
 	mustAcquire(t, manager, 1, "198.51.100.2", 1).Release()
@@ -943,7 +948,7 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 
 func TestObserveUserKeepsUplinkWhileTheIPIsOpen(t *testing.T) {
 	manager := NewDeviceManager(0)
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", nil })
 	idle := func() map[string]time.Duration {
 		_, idle, _, _ := manager.ObserveUser(1, nil)
 		return idle
@@ -1017,8 +1022,8 @@ func TestRebindSwitchesTCPSourceWithTheLease(t *testing.T) {
 			lease.SetSource(oldSource)
 			if test.refuse {
 				manager.UpdateGlobalDevices(map[int][]string{1: {oldIP}})
-				manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
-					return errors.New("panel refused")
+				manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+					return "", errors.New("panel refused")
 				})
 			}
 			err := lease.RebindContext(context.Background(), "", test.ip, 1, test.source)
@@ -1210,13 +1215,13 @@ func TestDeviceHandoffRequestsOfOneUserAreLimited(t *testing.T) {
 			manager.UpdateGlobalDevices(map[int][]string{1: conflict, 2: conflict})
 			calls := make(chan int, 1000)
 			answer := make(chan error)
-			manager.SetDeviceHandoff(func(ctx context.Context, uid int, _ string, _ []string) error {
+			manager.SetDeviceHandoff(func(ctx context.Context, uid int, _ string, _ []string) (string, error) {
 				calls <- uid
 				select {
 				case err := <-answer:
-					return err
+					return "", err
 				case <-ctx.Done():
-					return ctx.Err()
+					return "", ctx.Err()
 				}
 			})
 			ctx, cancel := context.WithCancel(context.Background())
@@ -1251,9 +1256,10 @@ func TestDeviceHandoffRequestsOfOneUserAreLimited(t *testing.T) {
 				t.Fatalf("request for user %d, want 2", uid)
 			}
 			if outcome == "approved" {
-				// The remote conflict ended. Concurrent local reservations can
-				// proceed without reusing approvals for different projections.
-				manager.ClearGlobalDevices()
+				// An empty snapshot confirms the remote conflict ended.
+				// A WebSocket disconnect alone would still require checking
+				// changed scopes against a REST reply.
+				manager.UpdateGlobalDevices(nil)
 			}
 			for range most + 2 {
 				switch outcome {
@@ -1310,7 +1316,7 @@ func TestDeviceHandoffRefusalIsNotReusedOnceThePanelListsOtherIPs(t *testing.T) 
 	manager := NewDeviceManager(0)
 	manager.ApplyDeviceBans(map[int]int64{})
 	calls := 0
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return errors.New("denied") })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", errors.New("denied") })
 	for want, snapshot := range [][]string{{"192.0.2.1"}, {"192.0.2.1", "192.0.2.2"}, {"192.0.2.2"}} {
 		manager.UpdateGlobalDevices(map[int][]string{1: snapshot})
 		for range 3 {
@@ -1333,7 +1339,7 @@ func TestDeviceHandoffRefusalIsNotReusedOnceThePanelListsOtherIPs(t *testing.T) 
 func TestDeviceHandoffRebindBeyondTheRequestLimitIsRefused(t *testing.T) {
 	manager := NewDeviceManager(0)
 	manager.ApplyDeviceBans(map[int]int64{})
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return errors.New("denied") })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", errors.New("denied") })
 	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "198.51.100.2"}})
 	for i := range 2 * (maxHandoffCalls + 1) {
@@ -1351,9 +1357,9 @@ func TestDeviceHandoffRequestUnderWayIsSharedAfterThePanelListsOtherIPs(t *testi
 	manager.ApplyDeviceBans(map[int]int64{})
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 	calls, answer := make(chan int, 10), make(chan error)
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		calls <- 1
-		return <-answer
+		return "", <-answer
 	})
 	results := make(chan error, 2)
 	connect := func() {
@@ -1378,9 +1384,9 @@ func TestDeviceHandoffForgettingARefusalKeepsALaterRequest(t *testing.T) {
 	manager.ApplyDeviceBans(map[int]int64{})
 	manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 	calls, answer := make(chan int, 10), make(chan error)
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		calls <- 1
-		return <-answer
+		return "", <-answer
 	})
 	results := make(chan error, 3)
 	connect := func() {
@@ -1414,7 +1420,7 @@ func TestDeviceHandoffRebindOnTheSameIPGoesOnWithoutARequest(t *testing.T) {
 		manager.ApplyDeviceBans(map[int]int64{})
 		calls := 0
 		if handoff {
-			manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return errors.New("denied") })
+			manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", errors.New("denied") })
 		}
 		lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
 		manager.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "198.51.100.2"}})
@@ -1881,7 +1887,7 @@ func TestAnAwayLeaseIsNotObservedAndKeepsTheLimitOfItsRebind(t *testing.T) {
 	source := TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
 	here, away := TCPPeers{source: {}}, TCPPeers{source: {Silent: time.Minute, Unanswered: 3}}
 	manager := NewDeviceManager(0)
-	manager.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", nil })
 	lease := mustAcquire(t, manager, 1, "192.0.2.1", 1)
 	lease.SetSource(source)
 	lease.MarkActivity()

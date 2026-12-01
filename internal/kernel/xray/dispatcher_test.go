@@ -423,7 +423,7 @@ func TestLinksRecordUplinkWithOrWithoutHandoff(t *testing.T) {
 			if !recorded() {
 				t.Fatal("uplink was discarded without handoff")
 			}
-			d.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+			d.devices.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", nil })
 			if !recorded() {
 				t.Fatal("uplink was not recorded after handoff was enabled")
 			}

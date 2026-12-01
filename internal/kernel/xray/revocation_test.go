@@ -209,9 +209,9 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 	u2 := model.UserSpec{ID: 2, UUID: "22222222-2222-4222-8222-222222222222"}
 	ld, baseCtx := liveTestDispatcher(t)
 	ld.directTCP = true
-	ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		t.Error("same-node Mux session unexpectedly requested a panel handoff")
-		return nil
+		return "", nil
 	})
 	ld.UpdateLimits(
 		map[string]int{userEmail(u1.ID): u1.ID, userEmail(u2.ID): u2.ID},
@@ -478,16 +478,16 @@ func TestMuxStreamRefusedByThePanelLeavesTheOthersOpen(t *testing.T) {
 				ctx = session.ContextWithInbound(ctx, &si)
 				var refuse atomic.Bool
 				var asked atomic.Int32
-				ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+				ld.devices.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 					asked.Add(1)
 					if !refuse.Load() {
-						return nil
+						return "", nil
 					}
 					if refusal == "timeout" {
 						time.Sleep(100 * time.Millisecond)
-						return context.DeadlineExceeded
+						return "", context.DeadlineExceeded
 					}
-					return errors.New("panel denied device admission")
+					return "", errors.New("panel denied device admission")
 				})
 
 				var sentMu sync.Mutex

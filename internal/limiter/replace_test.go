@@ -110,7 +110,7 @@ func TestWithSeveralDevicesTheLeastRecentOneIsReplaced(t *testing.T) {
 	for _, handoff := range []bool{true, false} {
 		m, _ := testDeviceManager()
 		if handoff {
-			m.SetDeviceHandoff(func(context.Context, int, string, []string) error { return nil })
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { return "", nil })
 		}
 		first := mustAcquire(t, m, 1, "192.0.2.1", 2)
 		mustAcquire(t, m, 1, "192.0.2.2", 2)
@@ -136,12 +136,12 @@ func TestAReplacementWaitsForThePanelsAnswer(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		m, _ := testDeviceManager()
 		var asked []string
-		m.SetDeviceHandoff(func(_ context.Context, _ int, ip string, local []string) error {
+		m.SetDeviceHandoff(func(_ context.Context, _ int, ip string, local []string) (string, error) {
 			asked = append([]string{ip}, local...)
 			if allowed {
-				return nil
+				return "", nil
 			}
-			return errors.New("denied")
+			return "", errors.New("denied")
 		})
 		earlier := mustAcquire(t, m, 1, "192.0.2.1", 1)
 		// Another node reports an IP too, so the panel decides.
@@ -202,12 +202,12 @@ func TestThirdReplacementBansOnlyAfterCrossNodeAdmission(t *testing.T) {
 			}
 			m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
 			calls := 0
-			m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 				calls++
 				if allowed {
-					return nil
+					return "", nil
 				}
-				return denied
+				return "", denied
 			})
 			var err error
 			if rebind {
@@ -236,15 +236,15 @@ func TestPanelApprovalCannotAuthorizeADifferentReplacement(t *testing.T) {
 			m, _ := testDeviceManager()
 			var calls [][]string
 			var oldest *DeviceLease
-			m.SetDeviceHandoff(func(_ context.Context, _ int, _ string, local []string) error {
+			m.SetDeviceHandoff(func(_ context.Context, _ int, _ string, local []string) (string, error) {
 				calls = append(calls, local)
 				if len(calls) == 1 {
 					if activityChanged {
 						oldest.MarkActivity()
 					}
-					return nil
+					return "", nil
 				}
-				return denied
+				return "", denied
 			})
 			oldest = mustAcquire(t, m, 1, "192.0.2.1", 2)
 			other := mustAcquire(t, m, 1, "192.0.2.2", 2)
@@ -340,8 +340,8 @@ func TestExistingIPDoesNotSpendAReplacementAfterLimitDrops(t *testing.T) {
 	second := mustAcquire(t, m, 1, "192.0.2.2", 2)
 	m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
 	m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
-		return errors.New("existing IP should not need another place")
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+		return "", errors.New("existing IP should not need another place")
 	})
 	if err := first.Rebind("", "192.0.2.1", 1); err != nil {
 		t.Fatalf("rebind on an existing IP failed: %v", err)
@@ -367,10 +367,10 @@ func TestThirdReplacementRechecksStaleApprovalBeforeBanning(t *testing.T) {
 			m.ExpectDeviceBans()
 			m.UpdateUsers([]model.UserSpec{{ID: 1, DeviceLimit: 1}})
 			calls := 0
-			m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 				calls++
 				if calls != 1 {
-					return denied
+					return "", denied
 				}
 				switch change {
 				case "limit reverted":
@@ -384,7 +384,7 @@ func TestThirdReplacementRechecksStaleApprovalBeforeBanning(t *testing.T) {
 				case "local-only IP became remote":
 					m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "203.0.113.3"}})
 				}
-				return nil
+				return "", nil
 			})
 			// The first two swaps are local, before the fresh remote snapshot.
 			mustAcquire(t, m, 1, "192.0.2.1", 1)
@@ -403,9 +403,9 @@ func TestDevicesKeepTheirPlacesWhenAnEightHourOutageEnds(t *testing.T) {
 	m, now := testDeviceManager()
 	m.ExpectDeviceBans()
 	calls := 0
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		calls++
-		return errors.New("panel denied the additional IP")
+		return "", errors.New("panel denied the additional IP")
 	})
 	one := mustAcquire(t, m, 1, "192.0.2.1", 1)
 	two := mustAcquire(t, m, 2, "192.0.2.2", 2)
@@ -432,10 +432,10 @@ func TestHandoffDeadlineDoesNotMoveWhenAnotherWaiterJoins(t *testing.T) {
 		m := NewDeviceManager(0)
 		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1"}})
 		started := make(chan struct{}, 1)
-		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) (string, error) {
 			started <- struct{}{}
 			<-ctx.Done()
-			return ctx.Err()
+			return "", ctx.Err()
 		})
 		connect := func() <-chan error {
 			done := make(chan error, 1)
@@ -475,16 +475,16 @@ func TestReplacementRecheckUsesTheOriginalAdmissionDeadline(t *testing.T) {
 		other := mustAcquire(t, m, 1, "192.0.2.2", 2)
 		m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.2", "203.0.113.3"}})
 		calls := 0
-		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+		m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) (string, error) {
 			calls++
 			if calls == 1 {
 				time.Sleep(2 * time.Second)
 				// This test measures the retry timer with a simulated clock.
 				oldest.activity.Store(1) // newer than the virtual clock's opening times
-				return nil
+				return "", nil
 			}
 			<-ctx.Done()
-			return ctx.Err()
+			return "", ctx.Err()
 		})
 		start := time.Now()
 		_, err := m.Acquire(1, "", "198.51.100.4", 2)
@@ -619,10 +619,10 @@ func TestPruningAfterALimitDropRechecksTheRemoteIPs(t *testing.T) {
 				m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
 				denied := errors.New("handoff no longer fits")
 				calls := 0
-				m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+				m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 					calls++
 					if calls != 1 {
-						return denied
+						return "", denied
 					}
 					switch change {
 					case "new remote IP":
@@ -631,7 +631,7 @@ func TestPruningAfterALimitDropRechecksTheRemoteIPs(t *testing.T) {
 						m.UpdateGlobalDevices(map[int][]string{1: {}})
 						m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
 					}
-					return nil
+					return "", nil
 				})
 				var err error
 				if rebind {
@@ -679,7 +679,7 @@ func TestApprovalFollowsRemoteIPsFromSnapshotToSnapshot(t *testing.T) {
 		m, _ := testDeviceManager()
 		m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}, 2: {"203.0.113.9"}})
 		calls := 0
-		m.SetDeviceHandoff(func(context.Context, int, string, []string) error { calls++; return nil })
+		m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", nil })
 		mustAcquire(t, m, 1, "192.0.2.1", 1)
 		mustAcquire(t, m, 1, "192.0.2.1", 1)
 		if calls != 1 {
@@ -701,13 +701,13 @@ func TestSlowPanelAdmitsBothAddressesOfADevice(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			m := NewDeviceManager(0)
 			m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "2001:db8:a::1"}})
-			m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) error {
+			m.SetDeviceHandoff(func(ctx context.Context, _ int, _ string, _ []string) (string, error) {
 				// The panel waits two seconds before it allows the newcomer.
 				select {
 				case <-time.After(2*time.Second + roundTrip):
-					return nil
+					return "", nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return "", ctx.Err()
 				}
 			})
 			results := make(chan error, 2)
@@ -727,6 +727,160 @@ func TestSlowPanelAdmitsBothAddressesOfADevice(t *testing.T) {
 	}
 }
 
+func TestInFlightApprovalStillFitsAfterLocalArrival(t *testing.T) {
+	for _, test := range []struct {
+		name, arrival string
+		admitted      bool
+		disconnected  bool
+	}{
+		{"unchanged", "", true, false},
+		{"companion", "2001:db8::1", true, false},
+		{"additional device", "192.0.2.1", false, false},
+		{"additional device while disconnected", "192.0.2.1", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, _ := testDeviceManager()
+			remote := map[int][]string{1: {"203.0.113.1", "203.0.113.2"}}
+			m.UpdateGlobalDevices(remote)
+			denied := errors.New("the fourth device does not fit")
+			calls := 0
+			m.SetDeviceHandoff(func(_ context.Context, uid int, _ string, local []string) (string, error) {
+				calls++
+				if calls == 1 && test.arrival != "" {
+					// During a WS disconnect local admissions continue.
+					// Restore the remote snapshot before the REST reply arrives.
+					m.ClearGlobalDevices()
+					if _, err := m.Acquire(uid, "", test.arrival, 2); err != nil {
+						return "", err
+					}
+					if !test.disconnected {
+						m.UpdateGlobalDevices(remote)
+					}
+				}
+				if slices.Contains(local, "192.0.2.1") {
+					return "", denied
+				}
+				return "", nil
+			})
+			_, err := m.Acquire(1, "", "198.51.100.2", 2)
+			wantCalls := 1
+			if !test.admitted {
+				wantCalls = 2
+			}
+			alive := online(m, 1)
+			if test.admitted && err != nil || !test.admitted && !errors.Is(err, denied) ||
+				calls != wantCalls || slices.Contains(alive, "198.51.100.2") != test.admitted || pendingBans(m) != 0 {
+				t.Fatalf("requests=%d, connected=%v, pending bans=%d, error=%v", calls, alive, pendingBans(m), err)
+			}
+		})
+	}
+}
+
+func TestRestApprovalSurvivesWebSocketDisconnection(t *testing.T) {
+	m, _ := testDeviceManager()
+	remote := map[int][]string{1: {"203.0.113.1"}}
+	m.UpdateGlobalDevices(remote)
+	calls := 0
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+		calls++
+		if calls == 1 {
+			m.ClearGlobalDevices()
+			return "", nil
+		}
+		return "", errors.New("panel unavailable")
+	})
+	mustAcquire(t, m, 1, "198.51.100.2", 1)
+	m.UpdateGlobalDevices(remote)
+	if _, err := m.Acquire(1, "", "198.51.100.2", 1); err != nil || calls != 1 {
+		t.Fatalf("an already open IP was asked again: calls=%d, error=%v", calls, err)
+	}
+}
+
+func TestCachedApprovalStillFitsAfterLocalArrival(t *testing.T) {
+	m, _ := testDeviceManager()
+	remote := map[int][]string{1: {"203.0.113.1", "203.0.113.2"}}
+	m.UpdateGlobalDevices(remote)
+	denied := errors.New("the fourth device does not fit")
+	calls := 0
+	m.SetDeviceHandoff(func(_ context.Context, _ int, _ string, local []string) (string, error) {
+		calls++
+		if slices.Contains(local, "192.0.2.1") {
+			return "", denied
+		}
+		return "", nil
+	})
+	mustAcquire(t, m, 1, "198.51.100.2", 2)
+	mustAcquire(t, m, 1, "198.51.100.2", 2)
+	if calls != 1 {
+		t.Fatalf("unchanged: requests=%d", calls)
+	}
+	m.ClearGlobalDevices()
+	mustAcquire(t, m, 1, "192.0.2.1", 2)
+	m.UpdateGlobalDevices(remote)
+	if _, err := m.Acquire(1, "", "198.51.100.2", 2); !errors.Is(err, denied) || calls != 2 || len(online(m, 1)) != 2 || pendingBans(m) != 0 {
+		t.Fatalf("changed: requests=%d, online=%v, bans=%d, error=%v", calls, online(m, 1), pendingBans(m), err)
+	}
+}
+
+func TestInFlightApprovalCoversOnlyTheConfirmedRemoteCompanion(t *testing.T) {
+	for _, mode := range []string{"unconfirmed", "confirmed", "late report", "returned before reply", "left before reply"} {
+		m, now := testDeviceManager()
+		const other = "2001:db8:b::2"
+		original := map[int][]string{1: {"192.0.2.1", "2001:db8:a::1"}}
+		withCompanion := map[int][]string{1: {"192.0.2.1", "2001:db8:a::1", other}}
+		m.UpdateGlobalDevices(original)
+		denied := errors.New("a different slot now takes precedence")
+		calls := 0
+		m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+			calls++
+			if calls != 1 {
+				return "", denied
+			}
+			if mode != "late report" {
+				m.UpdateGlobalDevices(withCompanion)
+			}
+			if mode == "left before reply" || mode == "returned before reply" {
+				m.UpdateGlobalDevices(original)
+			}
+			if mode == "returned before reply" {
+				m.UpdateGlobalDevices(withCompanion)
+			}
+			if mode != "unconfirmed" {
+				return other, nil
+			}
+			return "", nil
+		})
+		_, err := m.Acquire(1, "", "198.51.100.2", 1)
+		if mode == "unconfirmed" || mode == "returned before reply" {
+			if !errors.Is(err, denied) || calls != 2 {
+				t.Fatalf("%s: requests=%d, error=%v", mode, calls, err)
+			}
+			continue
+		}
+		if err != nil || calls != 1 {
+			t.Fatalf("%s: requests=%d, error=%v", mode, calls, err)
+		}
+		if mode == "late report" {
+			m.UpdateGlobalDevices(withCompanion)
+		}
+		if mode == "left before reply" {
+			*now = now.Add(handoffAdmissionTimeout + time.Second)
+			m.Snapshot() // drop temporary in-flight departure history
+			m.UpdateGlobalDevices(withCompanion)
+			if _, err := m.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, denied) || calls != 2 {
+				t.Fatalf("companion that left before the reply: requests=%d, error=%v", calls, err)
+			}
+			continue
+		}
+		mustAcquire(t, m, 1, "198.51.100.2", 1)
+		m.UpdateGlobalDevices(original)
+		m.UpdateGlobalDevices(withCompanion)
+		if _, err := m.Acquire(1, "", "198.51.100.2", 1); !errors.Is(err, denied) || calls != 2 {
+			t.Fatalf("returning companion: requests=%d, error=%v", calls, err)
+		}
+	}
+}
+
 // The newcomer can use several nodes at once. Another node reporting it during
 // the wait is not another device, so the answer still counts.
 func TestReplacementApprovalCoversTheNewcomerOnOtherNodes(t *testing.T) {
@@ -734,12 +888,12 @@ func TestReplacementApprovalCoversTheNewcomerOnOtherNodes(t *testing.T) {
 	earlier := mustAcquire(t, m, 1, "192.0.2.1", 1)
 	m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3"}})
 	calls := 0
-	m.SetDeviceHandoff(func(context.Context, int, string, []string) error {
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
 		if calls++; calls > 1 {
-			return errors.New("asked again")
+			return "", errors.New("asked again")
 		}
 		m.UpdateGlobalDevices(map[int][]string{1: {"203.0.113.3", "198.51.100.2"}})
-		return nil
+		return "", nil
 	})
 	mustAcquire(t, m, 1, "198.51.100.2", 1)
 	if calls != 1 || !earlier.closed {

@@ -50,6 +50,7 @@ type DeviceHandoffDecision struct {
 	Decision    string `json:"decision"`
 	RemainingMS int64  `json:"remaining_ms"`
 	BanUntil    int64  `json:"ban_until"`
+	CompanionIP string `json:"companion_ip"`
 }
 
 func (c *Client) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (DeviceHandoffDecision, error) {

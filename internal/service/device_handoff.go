@@ -65,24 +65,24 @@ func (s *Service) startDeviceHandoff(ctx context.Context) {
 
 func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	s.deviceHandoff = cp
-	s.devices.SetDeviceHandoff(func(ctx context.Context, userID int, ip string, local []string) error {
+	s.devices.SetDeviceHandoff(func(ctx context.Context, userID int, ip string, local []string) (string, error) {
 		wokeReviewer := false
 		for {
 			asked := time.Now()
 			result, err := cp.AdmitDevice(ctx, userID, ip, local)
 			if err != nil {
-				return err
+				return "", err
 			}
 			roundTrip := time.Since(asked)
 			switch result.Decision {
 			case "allow":
 				s.wakeDeviceHandoff(userID)
-				return ctx.Err()
+				return result.CompanionIP, ctx.Err()
 			case "deny":
 				if result.BanUntil > 0 {
 					s.devices.ApplyDeviceBans(map[int]int64{userID: result.BanUntil})
 				}
-				return errors.New("panel denied device admission")
+				return "", errors.New("panel denied device admission")
 			case "wait":
 				if !wokeReviewer {
 					s.wakeDeviceHandoff(userID)
@@ -92,11 +92,11 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 				select {
 				case <-ctx.Done():
 					timer.Stop()
-					return ctx.Err()
+					return "", ctx.Err()
 				case <-timer.C:
 				}
 			default:
-				return fmt.Errorf("unknown device admission decision %q", result.Decision)
+				return "", fmt.Errorf("unknown device admission decision %q", result.Decision)
 			}
 		}
 	})
