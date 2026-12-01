@@ -748,13 +748,11 @@ func TestAdmissionRepliesFollowThePanelsObservationOrder(t *testing.T) {
 	older := admissionReply{decision: panel.DeviceHandoffDecision{Decision: "allow", Order: 10}, backup: true}
 	for _, decision := range []string{"deny", "wait"} {
 		newer := admissionReply{decision: panel.DeviceHandoffDecision{Decision: decision, Order: 11}}
-		for _, got := range []admissionReply{latestAdmissionReply(newer, older), latestAdmissionReply(older, newer)} {
-			if got.decision.Decision != decision {
-				t.Fatalf("older approval survived newer %s", decision)
-			}
+		if newerAdmissionReply(newer, older) || !newerAdmissionReply(older, newer) {
+			t.Fatalf("older approval survived newer %s", decision)
 		}
 		unchecked := admissionReply{decision: panel.DeviceHandoffDecision{Decision: "allow"}, backup: true}
-		if got := latestAdmissionReply(newer, unchecked); got.decision.Decision != decision {
+		if newerAdmissionReply(newer, unchecked) {
 			t.Fatalf("unchecked approval survived newer %s", decision)
 		}
 	}
@@ -765,12 +763,14 @@ type scriptedAdmission struct {
 	mu      sync.Mutex
 	replies []admissionReply
 	asked   []bool
+	started []time.Time
 }
 
 func (p *scriptedAdmission) AdmitDevice(ctx context.Context, _ int, _ string, _ []string, ordered bool) (panel.DeviceHandoffDecision, error) {
 	p.mu.Lock()
 	index := len(p.asked)
 	p.asked = append(p.asked, ordered)
+	p.started = append(p.started, time.Now())
 	p.mu.Unlock()
 	if index >= len(p.replies) {
 		return panel.DeviceHandoffDecision{}, errors.New("unexpected request")
@@ -801,6 +801,7 @@ func TestAdmissionBackupPreservesOnlyTheCurrentDecision(t *testing.T) {
 	}{
 		{"primary transport error", after(90*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), after(100*time.Millisecond, allow, nil), []admissionReply{after(time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil)}, true},
 		{"primary error before a wait", after(90*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), after(100*time.Millisecond, panel.DeviceHandoffDecision{Decision: "wait", Order: 2, RemainingMS: 20}, nil), []admissionReply{after(time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil)}, true},
+		{"both transport errors", after(90*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), after(100*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), nil, false},
 		{"backup transport error", after(90*time.Millisecond, allow, nil), after(100*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), []admissionReply{after(time.Millisecond, denied, nil)}, false},
 		{"later refusal", after(90*time.Millisecond, allow, nil), after(100*time.Millisecond, denied, nil), nil, false},
 		{"earlier refusal", after(90*time.Millisecond, denied, nil), after(100*time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil), nil, true},
@@ -824,6 +825,60 @@ func TestAdmissionBackupPreservesOnlyTheCurrentDecision(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAdmissionEvaluatedBackupWaitIsNotDelayedByBusyPrimary(t *testing.T) {
+	after := func(delay time.Duration, decision panel.DeviceHandoffDecision, err error) admissionReply {
+		return admissionReply{decision: decision, err: err, arrived: time.Time{}.Add(delay)}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		p := &scriptedAdmission{replies: []admissionReply{
+			after(80*time.Millisecond, panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: 120}, nil),
+			// Primary returns an unevaluated busy reply after the backup already returned an evaluated 10ms wait.
+			after(90*time.Millisecond, panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: 100, Busy: true}, nil),
+			after(10*time.Millisecond, panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: 10, Order: 2}, nil),
+			after(10*time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil),
+		}}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoffWake: make(chan struct{}, 1)}
+		s.setDeviceHandoff(p)
+		s.devices.UpdateGlobalDevices(map[int][]string{42: {"192.0.2.1"}})
+		// Tight deadline: 80ms (poll1) + 80ms (wait) + 90ms (poll2) + 10ms (evaluated wait) + 10ms (poll3) = 270ms,
+		// whereas sleeping 100ms for the busy primary would exceed 310ms and time out.
+		ctx, cancel := context.WithTimeout(t.Context(), 310*time.Millisecond)
+		defer cancel()
+		if _, err := s.devices.AcquireContext(ctx, 42, "", "198.51.100.2", 1); err != nil {
+			t.Fatalf("evaluated backup wait was delayed by busy primary: %v", err)
+		}
+		synctest.Wait()
+	})
+}
+
+func TestStaleBackupDoesNotCancelBusyBackoff(t *testing.T) {
+	wait := func(rtt, remaining, order int64, busy bool) admissionReply {
+		return admissionReply{
+			decision: panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: remaining, Order: order, Busy: busy},
+			arrived:  time.Time{}.Add(time.Duration(rtt) * time.Millisecond),
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		p := &scriptedAdmission{replies: []admissionReply{
+			wait(80, 120, 0, false), wait(70, 10, 3, false), wait(35, 20, 2, false), wait(10, 100, 0, true),
+			{decision: panel.DeviceHandoffDecision{Decision: "allow", Order: 4}},
+		}}
+		s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoffWake: make(chan struct{}, 1)}
+		s.setDeviceHandoff(p)
+		s.devices.UpdateGlobalDevices(map[int][]string{42: {"192.0.2.1"}})
+		if _, err := s.devices.AcquireContext(t.Context(), 42, "", "198.51.100.2", 1); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(p.started) != 5 {
+			t.Fatalf("polls = %d", len(p.started))
+		}
+		if backoff := p.started[4].Sub(p.started[3]) - 10*time.Millisecond; backoff != 100*time.Millisecond {
+			t.Fatalf("polled %v after busy reply", backoff)
+		}
+	})
 }
 
 func TestDeviceCheckInstantDoesNotDriftWithASlowResponse(t *testing.T) {

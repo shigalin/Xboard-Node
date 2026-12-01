@@ -100,6 +100,26 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 		var longestRoundTrip time.Duration
 		var latest admissionReply
 		var primaryError, backupError error
+		evaluatedWait := false
+		var busyWait int64
+		recordReply := func(r admissionReply) {
+			if r.backup {
+				backupOutstanding = false
+				backupError = r.err
+			} else {
+				primaryOutstanding = false
+				primaryError = r.err
+			}
+			if r.err == nil && r.decision.Busy {
+				busyWait = r.decision.RemainingMS
+			}
+			if newerAdmissionReply(latest, r) {
+				latest = r
+				if !r.decision.Busy {
+					evaluatedWait = true
+				}
+			}
+		}
 		pairSettled := false
 		startPrimary(0, false)
 		for {
@@ -109,35 +129,19 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 				return "", ctx.Err()
 			case reply = <-replies:
 			}
-			primary := reply
-			if reply.backup {
-				backupOutstanding = false
-				backupError = reply.err
-			} else {
-				primaryOutstanding = false
-				primaryError = reply.err
-			}
-			latest = latestAdmissionReply(latest, reply)
+			recordReply(reply)
 			// If both replies arrived, consider their observation order before
 			// acting on either of them.
 			select {
 			case other := <-replies:
-				if other.backup {
-					backupOutstanding = false
-					backupError = other.err
-				} else {
-					primaryOutstanding = false
-					primary = other
-					primaryError = other.err
-				}
-				latest = latestAdmissionReply(latest, other)
+				recordReply(other)
 			default:
 			}
 			if primaryError != nil && (latest.decision.Decision == "" || latest.decision.Decision == "wait") {
 				if backupOutstanding {
 					continue
 				}
-				if !askedBackup || pairSettled || latest.decision.Decision == "" {
+				if !askedBackup || pairSettled || backupError != nil || latest.decision.Decision == "" {
 					return "", primaryError
 				}
 			}
@@ -179,9 +183,10 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 					s.wakeDeviceHandoff(userID)
 					wokeReviewer = true
 				}
+				busyOnly := !evaluatedWait && busyWait > 0
 				remaining := time.Duration(latest.decision.RemainingMS) * time.Millisecond
 				rtt := latest.arrived.Sub(latest.started)
-				if !primary.decision.Busy {
+				if !busyOnly {
 					longestRoundTrip = max(longestRoundTrip, rtt)
 				}
 				poll := admissionPollInterval
@@ -190,19 +195,20 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 				}
 				elapsed := time.Since(latest.arrived)
 				delay := max(0, poll-elapsed)
-				if primary.decision.Busy {
+				if busyOnly {
 					// A busy panel didn't evaluate this poll. Keep the
 					// latest decision, but respect the new retry delay.
-					busy := time.Duration(primary.decision.RemainingMS) * time.Millisecond
+					busy := time.Duration(busyWait) * time.Millisecond
 					delay = max(time.Millisecond, min(admissionPollInterval, busy))
 				}
+				evaluatedWait, busyWait = false, 0
 				if backupOutstanding && delay+longestRoundTrip >= time.Until(deadline) {
 					// Keep the already issued request. A further round
 					// trip is unlikely to answer before the deadline.
 					continue
 				}
 				backup := max(0, min(admissionPollInterval, remaining)-elapsed)
-				if !askedBackup && !primary.decision.Busy && backup > delay && backup+longestRoundTrip < time.Until(deadline) {
+				if !askedBackup && !busyOnly && backup > delay && backup+longestRoundTrip < time.Until(deadline) {
 					askedBackup = true
 					backupOutstanding = true
 					go ask(true, backup, true, &backupClaimed)
@@ -226,14 +232,9 @@ type admissionReply struct {
 
 // The extra request can overtake the original. The panel only provides an
 // order when it acquired the account lock and evaluated the admission.
-func latestAdmissionReply(latest, next admissionReply) admissionReply {
-	if next.err != nil || next.backup && next.decision.Order == 0 {
-		return latest
-	}
-	if latest.decision.Order > 0 && latest.decision.Order > next.decision.Order {
-		return latest
-	}
-	return next
+func newerAdmissionReply(latest, next admissionReply) bool {
+	return next.err == nil && (!next.backup || next.decision.Order > 0) &&
+		(latest.decision.Order == 0 || next.decision.Order > latest.decision.Order)
 }
 
 // wakeDeviceHandoff has the reviewer answer about these users, and about those
