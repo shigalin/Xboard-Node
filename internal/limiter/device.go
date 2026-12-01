@@ -133,6 +133,7 @@ type deviceState struct {
 	// of the snapshot since which each IP has been listed without a break. The
 	// maps are immutable once published.
 	remote         map[int]map[string]uint64
+	hiddenRemote   map[int]bool // bans remove these accounts from the current snapshot
 	snapshot       uint64
 	snapshotMu     sync.Mutex // one update at a time, held before mu
 	globalUpdate   time.Time
@@ -384,7 +385,7 @@ func (m *DeviceManager) joinHandoffLocked(ctx context.Context, user *deviceUser,
 	}
 	key := handoffKey{userID: userID, ip: ip, local: handoffLocalKey(local), limit: limit, owner: user, revision: user.admissionRevision}
 	call := m.handoffCalls[key]
-	if call != nil && call.finished && !maps.Equal(call.known, m.remote[userID]) {
+	if call != nil && call.finished && !maps.Equal(call.known, m.remoteLocked(userID)) {
 		call = nil // the refusal was about other IPs
 	}
 	if call == nil {
@@ -394,7 +395,7 @@ func (m *DeviceManager) joinHandoffLocked(ctx context.Context, user *deviceUser,
 		m.handoffPlaces[userID]++
 		// One connection closing must not fail the others waiting with it.
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), handoffAdmissionTimeout)
-		call = &handoffCall{done: make(chan struct{}), key: key, asked: m.snapshot, known: m.remote[userID], cancel: cancel}
+		call = &handoffCall{done: make(chan struct{}), key: key, asked: m.snapshot, known: m.remoteLocked(userID), cancel: cancel}
 		m.handoffCalls[key] = call
 		resolve := m.handoff
 		go func() {
@@ -469,7 +470,7 @@ func (m *DeviceManager) handoffCurrentLocked(u *deviceUser, userID int, ip strin
 	if !ok || limit < approval.limit {
 		return false
 	}
-	for existing, since := range m.remote[userID] {
+	for existing, since := range m.remoteLocked(userID) {
 		if u.ips[existing] == 0 && since > approval.asked {
 			return false
 		}
@@ -558,7 +559,7 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 		admission.approved = approved
 	}
 	if !m.handoffPending && !m.globalUpdate.IsZero() && now.Sub(m.globalUpdate) <= globalDeviceTTL {
-		for existing, since := range m.remote[uid] {
+		for existing, since := range m.remoteLocked(uid) {
 			local.add(existing)
 			if len(admission.replaced) > 0 && admission.approved != nil && existing != ip && since > approved.asked {
 				if _, held := slices.BinarySearch(admission.local, existing); !held {
@@ -735,7 +736,6 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 	m.panelBans = true
 	now := m.now()
 	var closers []func()
-	remote, copied := m.remote, false
 	for uid, timestamp := range bans {
 		until := time.UnixMilli(timestamp)
 		if !now.Before(until) {
@@ -750,17 +750,16 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 			continue
 		}
 		delete(m.pendingBans, uid)
-		if _, listed := remote[uid]; listed {
-			if !copied {
-				remote, copied = maps.Clone(remote), true
+		if _, listed := m.remote[uid]; listed {
+			if m.hiddenRemote == nil {
+				m.hiddenRemote = make(map[int]bool)
 			}
-			delete(remote, uid)
+			m.hiddenRemote[uid] = true
 		}
 		u.panelBan = true
 		u.banUntil = until
 		closers = append(closers, m.closeUserLocked(u)...)
 	}
-	m.remote = remote
 	m.mu.Unlock()
 	closeDevices(closers)
 }
@@ -859,6 +858,13 @@ func (m *DeviceManager) UpdateGlobalDevices(users map[int][]string) {
 	m.UpdateDeviceSnapshot(users, nil)
 }
 
+func (m *DeviceManager) remoteLocked(uid int) map[string]uint64 {
+	if m.hiddenRemote[uid] {
+		return nil
+	}
+	return m.remote[uid]
+}
+
 // UpdateDeviceSnapshot installs the remote addresses for admission. Without
 // source information every reported IP may still be remote.
 func (m *DeviceManager) UpdateDeviceSnapshot(users, localOnly map[int][]string) {
@@ -886,12 +892,19 @@ func (m *DeviceManager) UpdateDeviceSnapshot(users, localOnly map[int][]string) 
 	}
 	m.mu.Lock()
 	now := m.now()
-	for uid := range remote {
+	for uid, ips := range remote {
 		if u := m.users[uid]; u != nil && u.panelBan && now.Before(u.banUntil) {
 			delete(remote, uid)
+		} else if m.hiddenRemote[uid] {
+			// A ban broke continuity, also if it arrived while this snapshot
+			// was being prepared and expired before we could publish it.
+			for ip := range ips {
+				ips[ip] = number
+			}
 		}
 	}
 	m.remote, m.snapshot, m.globalUpdate = remote, number, now
+	m.hiddenRemote = nil
 	m.mu.Unlock()
 }
 
@@ -1228,7 +1241,7 @@ func (m *DeviceManager) restoreIPLocked(selected map[int]*deviceSet, l *DeviceLe
 			devices.add(ip)
 		}
 		if globalFresh {
-			for ip := range m.remote[l.userID] {
+			for ip := range m.remoteLocked(l.userID) {
 				devices.add(ip)
 			}
 		}
