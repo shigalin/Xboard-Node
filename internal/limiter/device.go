@@ -1266,7 +1266,7 @@ func (l *DeviceLease) Bind(close func()) bool {
 }
 
 func normalizedTCPSource(source TCPSource) TCPSource {
-	source.Client = netip.AddrPortFrom(source.Client.Addr().Unmap(), source.Client.Port())
+	source.Client = netip.AddrPortFrom(source.Client.Addr().Unmap().WithZone(""), source.Client.Port())
 	if !source.Client.IsValid() || source.Port == 0 {
 		return TCPSource{}
 	}

@@ -11,6 +11,7 @@ import (
 
 // From linux/sock_diag.h, linux/inet_diag.h and linux/tcp.h.
 const (
+	nlmFDumpIntr         = 0x10
 	netlinkInetDiag      = 4
 	sockDiagByFamily     = 20
 	inetDiagInfo         = 2
@@ -40,16 +41,42 @@ func ReadTCPPeers(ports ...uint16) (TCPPeers, error) {
 	}
 	peers := make(TCPPeers)
 	buffer := make([]byte, 64<<10)
-	sequence := uint32(0)
-	for _, port := range ports {
-		for _, family := range []byte{syscall.AF_INET, syscall.AF_INET6} {
-			sequence++
-			if err := readTCPPeers(fd, sequence, family, port, buffer, peers); err != nil {
-				return nil, err
-			}
-		}
+	if err := readTCPPeersForPorts(ports, func(sequence uint32, family byte, port uint16) error {
+		return readTCPPeers(fd, sequence, family, port, buffer, peers)
+	}); err != nil {
+		return nil, err
 	}
 	return peers, nil
+}
+
+// readTCPPeersForPorts queries both address families for each port. An
+// unsupported family (such as AF_INET6 when ipv6.disable=1) is ignored as long
+// as another family succeeds on the port; if every family is unsupported, the
+// error is returned so callers do not mistake missing sock_diag support for an
+// empty socket table.
+func readTCPPeersForPorts(ports []uint16, read func(sequence uint32, family byte, port uint16) error) error {
+	sequence := uint32(0)
+	for _, port := range ports {
+		succeeded := 0
+		var unsupported error
+		for _, family := range []byte{syscall.AF_INET, syscall.AF_INET6} {
+			sequence++
+			err := read(sequence, family, port)
+			if err == nil {
+				succeeded++
+				continue
+			}
+			if err == syscall.ENOENT || err == syscall.EAFNOSUPPORT || err == syscall.EPROTONOSUPPORT {
+				unsupported = err
+				continue
+			}
+			return err
+		}
+		if succeeded == 0 && unsupported != nil {
+			return unsupported
+		}
+	}
+	return nil
 }
 
 func readTCPPeers(fd int, sequence uint32, family byte, port uint16, buffer []byte, peers TCPPeers) error {
@@ -82,9 +109,13 @@ func readTCPPeers(fd int, sequence uint32, family byte, port uint16, buffer []by
 			if message.Header.Seq != sequence {
 				continue
 			}
+			// NLM_F_DUMP_INTR means the kernel could only supply a partial table.
+			if message.Header.Flags&nlmFDumpIntr != 0 {
+				return syscall.EINTR
+			}
 			switch message.Header.Type {
 			case syscall.NLMSG_DONE:
-				return nil
+				return tcpDumpStatus(message.Data)
 			case syscall.NLMSG_ERROR:
 				if len(message.Data) >= 4 {
 					if code := int32(binary.NativeEndian.Uint32(message.Data)); code != 0 {
@@ -97,6 +128,24 @@ func readTCPPeers(fd int, sequence uint32, family byte, port uint16, buffer []by
 			}
 		}
 	}
+}
+
+// A multipart dump can finish with a negative errno in NLMSG_DONE itself.
+// Older kernels also send successful DONE messages with no payload.
+func tcpDumpStatus(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if len(data) >= 4 {
+		status := int32(binary.NativeEndian.Uint32(data))
+		if status == 0 {
+			return nil
+		}
+		if status < 0 {
+			return syscall.Errno(-int64(status))
+		}
+	}
+	return fmt.Errorf("socket diagnostics: invalid dump status")
 }
 
 func addTCPPeer(data []byte, port uint16, peers TCPPeers) {

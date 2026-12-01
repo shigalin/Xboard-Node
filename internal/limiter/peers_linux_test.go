@@ -1,6 +1,7 @@
 package limiter
 
 import (
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"syscall"
@@ -106,6 +107,56 @@ func TestReadTCPPeersMarksConnectionsToSeveralAddressesOfTheNode(t *testing.T) {
 		if peer, ok := peers[source]; err != nil || !ok || len(peers) != 1 || peer.Ambiguous != (i > 0) {
 			t.Fatalf("%d connections: peers = %v, %v", i+1, peers, err)
 		}
+	}
+}
+
+func TestReadTCPPeersIgnoresUnsupportedAddressFamily(t *testing.T) {
+	for _, unsupported := range []error{syscall.ENOENT, syscall.EAFNOSUPPORT, syscall.EPROTONOSUPPORT} {
+		var queried []byte
+		err := readTCPPeersForPorts([]uint16{443}, func(_ uint32, family byte, _ uint16) error {
+			queried = append(queried, family)
+			if family == syscall.AF_INET6 {
+				return unsupported
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("unsupported AF_INET6 (%v) failed IPv4 read: %v", unsupported, err)
+		}
+		if len(queried) != 2 {
+			t.Fatalf("queried %d families, want 2", len(queried))
+		}
+	}
+	if err := readTCPPeersForPorts([]uint16{443}, func(_ uint32, _ byte, _ uint16) error {
+		return syscall.ENOENT
+	}); err != syscall.ENOENT {
+		t.Fatalf("all families unsupported: got %v, want ENOENT", err)
+	}
+	if err := readTCPPeersForPorts([]uint16{443}, func(_ uint32, family byte, _ uint16) error {
+		if family == syscall.AF_INET6 {
+			return syscall.EACCES
+		}
+		return nil
+	}); err != syscall.EACCES {
+		t.Fatalf("real AF_INET6 error: got %v, want EACCES", err)
+	}
+}
+
+// The kernel can return this status in NLMSG_DONE for a dump, even when it
+// sent no NLMSG_ERROR. Only an actual success can stand for an empty table.
+func TestTCPDumpCompletionStatus(t *testing.T) {
+	for _, code := range []int32{0, -int32(syscall.ENOENT), -int32(syscall.EACCES)} {
+		data := binary.NativeEndian.AppendUint32(nil, uint32(code))
+		var want error
+		if code < 0 {
+			want = syscall.Errno(-code)
+		}
+		if got := tcpDumpStatus(data); got != want {
+			t.Fatalf("DONE(%d): got %v, want %v", code, got, want)
+		}
+	}
+	if tcpDumpStatus(nil) != nil || tcpDumpStatus([]byte{1}) == nil || tcpDumpStatus(binary.NativeEndian.AppendUint32(nil, 1)) == nil {
+		t.Fatal("invalid or empty completion status misclassified")
 	}
 }
 
