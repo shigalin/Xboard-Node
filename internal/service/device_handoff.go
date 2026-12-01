@@ -21,14 +21,14 @@ var handshakeRetryDelay = 5 * time.Second // doubles up to a minute
 
 // retryHandshake repeats a handshake that failed at startup. Without it, the
 // panel and the node treat each other as not supporting device handoff.
-func retryHandshake(ctx context.Context, handshake func() (controlplane.Bootstrap, error), done chan<- controlplane.Bootstrap) {
+func retryHandshake(ctx context.Context, handshake func(context.Context) (controlplane.Bootstrap, error), done chan<- controlplane.Bootstrap) {
 	for delay := handshakeRetryDelay; ; delay = min(2*delay, time.Minute) {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
 		}
-		bootstrap, err := handshake()
+		bootstrap, err := handshake(ctx)
 		if err != nil {
 			nlog.Core().Debug("handshake retry failed", "error", err)
 			continue

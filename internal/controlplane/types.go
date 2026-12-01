@@ -54,7 +54,7 @@ type Bootstrap struct {
 	Mailbox            *NodeMailbox
 	// RetryHandshake is set if the node starts without the panel's handshake.
 	// It returns the fields that the handshake provides.
-	RetryHandshake func() (Bootstrap, error)
+	RetryHandshake func(context.Context) (Bootstrap, error)
 }
 
 type Snapshot struct {

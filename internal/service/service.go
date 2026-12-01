@@ -146,7 +146,7 @@ type Service struct {
 	// Requests whose samples are being sent.
 	deviceAnswers         sync.WaitGroup
 	deviceAnswersUnderWay atomic.Int64
-	retryHandshake        func() (controlplane.Bootstrap, error) // nil unless the first handshake failed
+	retryHandshake        func(context.Context) (controlplane.Bootstrap, error) // nil unless the first handshake failed
 	// deviceSnapshotResults delivers the lightweight global-device refresh that
 	// follows each successful REST device report back to the main goroutine.
 	deviceSnapshotResults chan deviceSnapshotResult

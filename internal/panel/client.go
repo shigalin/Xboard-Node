@@ -86,21 +86,27 @@ func (c *Client) ForNode(nodeID int) *Client {
 
 // Handshake calls the new v2 API to get WS config + initial data in one shot.
 func (c *Client) Handshake() (*HandshakeResponse, error) {
-	return c.handshake(false)
+	return c.handshake(context.Background(), false)
 }
 
 // HandshakeWithDeviceSequence reserves one process-specific sequence block.
 // It is only valid for node-scoped handshakes; machine handshakes have no node_info.
 func (c *Client) HandshakeWithDeviceSequence() (*HandshakeResponse, error) {
-	return c.handshake(true)
+	return c.HandshakeWithDeviceSequenceContext(context.Background())
 }
 
-func (c *Client) handshake(requestSequence bool) (*HandshakeResponse, error) {
+// HandshakeWithDeviceSequenceContext reserves one process-specific sequence
+// block using the caller's context for cancellation.
+func (c *Client) HandshakeWithDeviceSequenceContext(ctx context.Context) (*HandshakeResponse, error) {
+	return c.handshake(ctx, true)
+}
+
+func (c *Client) handshake(ctx context.Context, requestSequence bool) (*HandshakeResponse, error) {
 	reserveSequence := requestSequence && c.sequenceHandshakeDone.CompareAndSwap(false, true)
 	payload := map[string]interface{}{"device_sequence_v1": reserveSequence, "device_handoff_v1": c.nodeID > 0}
 	c.injectAuth(payload)
 	body, _ := json.Marshal(payload)
-	resp, err := c.doRequest("POST", "/api/v2/server/handshake", body, "")
+	resp, err := c.doRequestContext(ctx, "POST", "/api/v2/server/handshake", body, "")
 	if err != nil {
 		if reserveSequence {
 			c.sequenceHandshakeDone.Store(false)
