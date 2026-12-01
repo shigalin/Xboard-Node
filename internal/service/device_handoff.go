@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/controlplane"
@@ -66,20 +67,110 @@ func (s *Service) startDeviceHandoff(ctx context.Context) {
 func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 	s.deviceHandoff = cp
 	s.devices.SetDeviceHandoff(func(ctx context.Context, userID int, ip string, local []string) (string, error) {
-		wokeReviewer := false
-		for {
-			asked := time.Now()
-			result, err := cp.AdmitDevice(ctx, userID, ip, local)
-			if err != nil {
-				return "", err
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		var backupClaimed atomic.Bool // exactly one of starting or cancelling it wins
+		replies := make(chan admissionReply, 2)
+		ask := func(backup bool, delay time.Duration, ordered bool, claimed *atomic.Bool) {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
 			}
-			roundTrip := time.Since(asked)
-			switch result.Decision {
+			if !claimed.CompareAndSwap(false, true) {
+				return
+			}
+			started := time.Now()
+			decision, err := cp.AdmitDevice(ctx, userID, ip, local, ordered)
+			arrived := time.Now()
+			replies <- admissionReply{decision, err, started, arrived, backup}
+		}
+
+		askedBackup, wokeReviewer := false, false
+		primaryOutstanding, backupOutstanding := false, false
+		var primaryClaimed *atomic.Bool
+		startPrimary := func(delay time.Duration, ordered bool) {
+			primaryOutstanding = true
+			primaryClaimed = new(atomic.Bool)
+			go ask(false, delay, ordered, primaryClaimed)
+		}
+		var longestRoundTrip time.Duration
+		var latest admissionReply
+		var primaryError, backupError error
+		pairSettled := false
+		startPrimary(0, false)
+		for {
+			var reply admissionReply
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case reply = <-replies:
+			}
+			primary := reply
+			if reply.backup {
+				backupOutstanding = false
+				backupError = reply.err
+			} else {
+				primaryOutstanding = false
+				primaryError = reply.err
+			}
+			latest = latestAdmissionReply(latest, reply)
+			// If both replies arrived, consider their observation order before
+			// acting on either of them.
+			select {
+			case other := <-replies:
+				if other.backup {
+					backupOutstanding = false
+					backupError = other.err
+				} else {
+					primaryOutstanding = false
+					primary = other
+					primaryError = other.err
+				}
+				latest = latestAdmissionReply(latest, other)
+			default:
+			}
+			if primaryError != nil && (latest.decision.Decision == "" || latest.decision.Decision == "wait") {
+				if backupOutstanding {
+					continue
+				}
+				if !askedBackup || pairSettled || latest.decision.Decision == "" {
+					return "", primaryError
+				}
+			}
+			if primaryOutstanding {
+				if latest.decision.Decision == "wait" || !primaryClaimed.CompareAndSwap(false, true) {
+					continue
+				}
+				primaryOutstanding = false
+			}
+			if backupOutstanding && latest.decision.Decision != "wait" {
+				// Cancel only a backup that has not started. Otherwise
+				// both replies are needed to know the order.
+				if !backupClaimed.CompareAndSwap(false, true) {
+					continue
+				}
+				backupOutstanding = false
+			}
+			if askedBackup && !backupOutstanding && !pairSettled {
+				pairSettled = true
+				if (latest.decision.Decision == "allow" || latest.decision.Decision == "deny") && (primaryError != nil || backupError != nil) {
+					// A lost reply may have been sampled after the one
+					// we have. Ask again without an overlapping request.
+					latest = admissionReply{}
+					startPrimary(0, true)
+					continue
+				}
+			}
+			switch latest.decision.Decision {
 			case "allow":
 				s.wakeDeviceHandoff(userID)
-				return result.CompanionIP, ctx.Err()
+				return latest.decision.CompanionIP, ctx.Err()
 			case "deny":
-				if result.BanUntil > 0 {
+				if result := latest.decision; result.BanUntil > 0 {
 					s.devices.ApplyDeviceBans(map[int]int64{userID: result.BanUntil})
 				}
 				return "", errors.New("panel denied device admission")
@@ -88,15 +179,37 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 					s.wakeDeviceHandoff(userID)
 					wokeReviewer = true
 				}
-				timer := time.NewTimer(admissionPoll(time.Duration(result.RemainingMS)*time.Millisecond, roundTrip))
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return "", ctx.Err()
-				case <-timer.C:
+				remaining := time.Duration(latest.decision.RemainingMS) * time.Millisecond
+				rtt := latest.arrived.Sub(latest.started)
+				if !primary.decision.Busy {
+					longestRoundTrip = max(longestRoundTrip, rtt)
 				}
+				poll := admissionPollInterval
+				if remaining <= poll+rtt {
+					poll = max(time.Millisecond, remaining-rtt/2)
+				}
+				elapsed := time.Since(latest.arrived)
+				delay := max(0, poll-elapsed)
+				if primary.decision.Busy {
+					// A busy panel didn't evaluate this poll. Keep the
+					// latest decision, but respect the new retry delay.
+					busy := time.Duration(primary.decision.RemainingMS) * time.Millisecond
+					delay = max(time.Millisecond, min(admissionPollInterval, busy))
+				}
+				if backupOutstanding && delay+longestRoundTrip >= time.Until(deadline) {
+					// Keep the already issued request. A further round
+					// trip is unlikely to answer before the deadline.
+					continue
+				}
+				backup := max(0, min(admissionPollInterval, remaining)-elapsed)
+				if !askedBackup && !primary.decision.Busy && backup > delay && backup+longestRoundTrip < time.Until(deadline) {
+					askedBackup = true
+					backupOutstanding = true
+					go ask(true, backup, true, &backupClaimed)
+				}
+				startPrimary(delay, askedBackup)
 			default:
-				return "", fmt.Errorf("unknown device admission decision %q", result.Decision)
+				return "", fmt.Errorf("unknown device admission decision %q", latest.decision.Decision)
 			}
 		}
 	})
@@ -104,18 +217,23 @@ func (s *Service) setDeviceHandoff(cp controlplane.DeviceHandoff) {
 
 const admissionPollInterval = 200 * time.Millisecond
 
-// admissionPoll returns how long to wait before asking again about a connection
-// that the panel lets in after the remaining time, or earlier if a place gets
-// free. A question that arrives shortly before the end costs another round trip,
-// which a slow panel's answer may not leave. So if the end comes before the
-// answer to the next question could be acted on, ask once, to arrive after it.
-func admissionPoll(remaining, roundTrip time.Duration) time.Duration {
-	if remaining > admissionPollInterval+roundTrip {
-		return admissionPollInterval
+type admissionReply struct {
+	decision         panel.DeviceHandoffDecision
+	err              error
+	started, arrived time.Time
+	backup           bool
+}
+
+// The extra request can overtake the original. The panel only provides an
+// order when it acquired the account lock and evaluated the admission.
+func latestAdmissionReply(latest, next admissionReply) admissionReply {
+	if next.err != nil || next.backup && next.decision.Order == 0 {
+		return latest
 	}
-	// The panel stated the remaining time half a round trip ago, and the next
-	// question takes as long. Leave half of that for an uneven connection.
-	return max(time.Millisecond, remaining-roundTrip/2)
+	if latest.decision.Order > 0 && latest.decision.Order > next.decision.Order {
+		return latest
+	}
+	return next
 }
 
 // wakeDeviceHandoff has the reviewer answer about these users, and about those

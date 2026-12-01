@@ -114,7 +114,7 @@ type UserRefetcher interface {
 }
 
 type DeviceHandoff interface {
-	AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error)
+	AdmitDevice(ctx context.Context, userID int, ip string, local []string, ordered bool) (panel.DeviceHandoffDecision, error)
 	CheckDevices(ctx context.Context) (panel.DeviceHandoffChecks, error)
 	AnswerDeviceChecks(ctx context.Context, answers []panel.DeviceHandoffAnswer, sampled panel.DeviceSampleTime) error
 }

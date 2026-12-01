@@ -121,7 +121,7 @@ type checkSource struct {
 	postDelay func([]panel.DeviceHandoffAnswer) time.Duration
 }
 
-func (c *checkSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
+func (c *checkSource) AdmitDevice(context.Context, int, string, []string, bool) (panel.DeviceHandoffDecision, error) {
 	return panel.DeviceHandoffDecision{}, errors.New("not used")
 }
 
@@ -607,7 +607,7 @@ type admitSource struct {
 	decisions []string
 }
 
-func (a *admitSource) AdmitDevice(context.Context, int, string, []string) (panel.DeviceHandoffDecision, error) {
+func (a *admitSource) AdmitDevice(context.Context, int, string, []string, bool) (panel.DeviceHandoffDecision, error) {
 	decision := a.decisions[0]
 	a.decisions = a.decisions[1:]
 	return panel.DeviceHandoffDecision{Decision: decision, RemainingMS: 1}, nil
@@ -638,21 +638,31 @@ type distantPanel struct {
 	roundTrip, free time.Duration
 	first           time.Time
 	asked           int
+	legs            [][2]time.Duration // optional request and response delays
+	mu              sync.Mutex
+	order           int64
 }
 
-func (p *distantPanel) AdmitDevice(ctx context.Context, _ int, _ string, _ []string) (panel.DeviceHandoffDecision, error) {
-	travel := func() error {
+func (p *distantPanel) AdmitDevice(ctx context.Context, _ int, _ string, _ []string, ordered bool) (panel.DeviceHandoffDecision, error) {
+	p.mu.Lock()
+	outbound, inbound := p.roundTrip/2, p.roundTrip/2
+	if p.asked < len(p.legs) {
+		outbound, inbound = p.legs[p.asked][0], p.legs[p.asked][1]
+	}
+	p.asked++
+	p.mu.Unlock()
+	travel := func(delay time.Duration) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(p.roundTrip / 2):
+		case <-time.After(delay):
 			return nil
 		}
 	}
-	if err := travel(); err != nil {
+	if err := travel(outbound); err != nil {
 		return panel.DeviceHandoffDecision{}, err
 	}
-	p.asked++
+	p.mu.Lock()
 	if p.first.IsZero() {
 		p.first = time.Now()
 	}
@@ -660,7 +670,12 @@ func (p *distantPanel) AdmitDevice(ctx context.Context, _ int, _ string, _ []str
 	if remaining := p.free - time.Since(p.first); remaining > 0 {
 		decision = panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: (2*time.Second - time.Since(p.first)).Milliseconds()}
 	}
-	return decision, travel()
+	if ordered {
+		p.order++
+		decision.Order = p.order
+	}
+	p.mu.Unlock()
+	return decision, travel(inbound)
 }
 
 // The answer must arrive within the three seconds a connection waits, also if
@@ -676,21 +691,138 @@ func TestDeviceAdmissionAsksWhenThePanelWillAnswer(t *testing.T) {
 				start := time.Now()
 				_, err := s.devices.AcquireContext(context.Background(), 42, "", "198.51.100.2", 1)
 				took := time.Since(start)
+				synctest.Wait()
 				latest := free + 2*roundTrip + admissionPollInterval
 				if free == 2*time.Second {
-					latest = free + 3*roundTrip/2 + time.Millisecond
+					latest = free + 3*roundTrip/2 + admissionPollInterval
 				} else if free == time.Second {
 					latest = free + 5*roundTrip/2 + admissionPollInterval
 				}
 				if err != nil || took > latest || took >= 3*time.Second {
 					t.Errorf("round trip %v, free after %v: %v after %v (latest %v), %d requests", roundTrip, free, err, took, latest, p.asked)
 				}
-				if most := 2 + int(free/admissionPollInterval); p.asked > most {
+				if most := 3 + int(free/admissionPollInterval); p.asked > most {
 					t.Errorf("round trip %v, free after %v: %d requests", roundTrip, free, p.asked)
 				}
-				synctest.Wait()
 			})
 		}
+	}
+}
+
+func TestDeviceAdmissionAllowsTimeForAnUnevenRoundTrip(t *testing.T) {
+	for _, test := range []struct {
+		rtMillis int
+		legs     [][2]int
+	}{
+		// Half an RTT by itself is too early for the 400 ms sequence.
+		{400, [][2]int{{350, 50}, {200, 200}, {200, 200}, {300, 100}, {50, 350}}},
+		// At 500 ms, polling at the normal interval is too early instead.
+		{500, [][2]int{{300, 200}, {400, 100}, {300, 200}, {100, 400}, {50, 450}}},
+		// Stretch the RTT for the last request after the measured 600 ms.
+		{600, [][2]int{{250, 350}, {200, 400}, {300, 200}, {500, 250}}},
+		{640, [][2]int{{70, 570}, {60, 360}, {300, 50}, {30, 380}, {50, 540}}},
+		// A valid reply arrives while a new poll is still on its timer.
+		{600, [][2]int{{250, 250}, {300, 200}, {500, 0}, {10, 340}, {150, 105}, {200, 400}}},
+	} {
+		t.Run(fmt.Sprint(test.rtMillis), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				panel := &distantPanel{roundTrip: time.Duration(test.rtMillis) * time.Millisecond, free: 2 * time.Second}
+				for _, legs := range test.legs {
+					panel.legs = append(panel.legs, [2]time.Duration{time.Duration(legs[0]) * time.Millisecond, time.Duration(legs[1]) * time.Millisecond})
+				}
+				s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoffWake: make(chan struct{}, 1)}
+				s.setDeviceHandoff(panel)
+				s.devices.UpdateGlobalDevices(map[int][]string{42: {"192.0.2.1"}})
+				start := time.Now()
+				_, err := s.devices.AcquireContext(t.Context(), 42, "", "198.51.100.2", 1)
+				synctest.Wait()
+				if err != nil || time.Since(start) >= 3*time.Second {
+					t.Fatalf("after %v and %d requests: %v", time.Since(start), panel.asked, err)
+				}
+			})
+		})
+	}
+}
+
+func TestAdmissionRepliesFollowThePanelsObservationOrder(t *testing.T) {
+	older := admissionReply{decision: panel.DeviceHandoffDecision{Decision: "allow", Order: 10}, backup: true}
+	for _, decision := range []string{"deny", "wait"} {
+		newer := admissionReply{decision: panel.DeviceHandoffDecision{Decision: decision, Order: 11}}
+		for _, got := range []admissionReply{latestAdmissionReply(newer, older), latestAdmissionReply(older, newer)} {
+			if got.decision.Decision != decision {
+				t.Fatalf("older approval survived newer %s", decision)
+			}
+		}
+		unchecked := admissionReply{decision: panel.DeviceHandoffDecision{Decision: "allow"}, backup: true}
+		if got := latestAdmissionReply(newer, unchecked); got.decision.Decision != decision {
+			t.Fatalf("unchecked approval survived newer %s", decision)
+		}
+	}
+}
+
+type scriptedAdmission struct {
+	checkSource
+	mu      sync.Mutex
+	replies []admissionReply
+	asked   []bool
+}
+
+func (p *scriptedAdmission) AdmitDevice(ctx context.Context, _ int, _ string, _ []string, ordered bool) (panel.DeviceHandoffDecision, error) {
+	p.mu.Lock()
+	index := len(p.asked)
+	p.asked = append(p.asked, ordered)
+	p.mu.Unlock()
+	if index >= len(p.replies) {
+		return panel.DeviceHandoffDecision{}, errors.New("unexpected request")
+	}
+	reply := p.replies[index]
+	select {
+	case <-ctx.Done():
+		return panel.DeviceHandoffDecision{}, ctx.Err()
+	case <-time.After(reply.arrived.Sub(reply.started)):
+		return reply.decision, reply.err
+	}
+}
+
+func TestAdmissionBackupPreservesOnlyTheCurrentDecision(t *testing.T) {
+	after := func(delay time.Duration, decision panel.DeviceHandoffDecision, err error) admissionReply {
+		return admissionReply{decision: decision, err: err, arrived: time.Time{}.Add(delay)}
+	}
+	wait := panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: 120}
+	busy := panel.DeviceHandoffDecision{Decision: "wait", RemainingMS: 100, Busy: true}
+	allow := panel.DeviceHandoffDecision{Decision: "allow", Order: 1}
+	denied := panel.DeviceHandoffDecision{Decision: "deny", Order: 2}
+	for _, test := range []struct {
+		name    string
+		primary admissionReply
+		backup  admissionReply
+		refresh []admissionReply
+		allowed bool
+	}{
+		{"primary transport error", after(90*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), after(100*time.Millisecond, allow, nil), []admissionReply{after(time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil)}, true},
+		{"primary error before a wait", after(90*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), after(100*time.Millisecond, panel.DeviceHandoffDecision{Decision: "wait", Order: 2, RemainingMS: 20}, nil), []admissionReply{after(time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil)}, true},
+		{"backup transport error", after(90*time.Millisecond, allow, nil), after(100*time.Millisecond, panel.DeviceHandoffDecision{}, errors.New("reset")), []admissionReply{after(time.Millisecond, denied, nil)}, false},
+		{"later refusal", after(90*time.Millisecond, allow, nil), after(100*time.Millisecond, denied, nil), nil, false},
+		{"earlier refusal", after(90*time.Millisecond, denied, nil), after(100*time.Millisecond, panel.DeviceHandoffDecision{Decision: "allow", Order: 3}, nil), nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &scriptedAdmission{replies: []admissionReply{after(20*time.Millisecond, busy, nil), after(80*time.Millisecond, wait, nil), test.primary, test.backup}}
+				p.replies = append(p.replies, test.refresh...)
+				s := &Service{devices: limiter.NewDeviceManager(0), deviceHandoffWake: make(chan struct{}, 1)}
+				s.setDeviceHandoff(p)
+				s.devices.UpdateGlobalDevices(map[int][]string{42: {"192.0.2.1"}})
+				_, err := s.devices.AcquireContext(t.Context(), 42, "", "198.51.100.2", 1)
+				synctest.Wait()
+				want := []bool{false, false, true, true}
+				for range test.refresh {
+					want = append(want, true)
+				}
+				if (err == nil) != test.allowed || !slices.Equal(p.asked, want) {
+					t.Fatalf("error=%v, ordered queries=%v", err, p.asked)
+				}
+			})
+		})
 	}
 }
 

@@ -118,8 +118,8 @@ func (p *MachinePanelControlPlane) FetchDevices(ctx context.Context) (panel.Devi
 	return p.client.GetDevices(ctx)
 }
 
-func (p *MachinePanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {
-	return p.client.AdmitDevice(ctx, userID, ip, local)
+func (p *MachinePanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string, ordered bool) (panel.DeviceHandoffDecision, error) {
+	return p.client.AdmitDevice(ctx, userID, ip, local, ordered)
 }
 
 func (p *MachinePanelControlPlane) CheckDevices(ctx context.Context) (panel.DeviceHandoffChecks, error) {

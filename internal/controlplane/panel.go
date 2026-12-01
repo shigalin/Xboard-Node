@@ -124,8 +124,8 @@ func (p *PanelControlPlane) FetchDevices(ctx context.Context) (panel.DevicesResp
 	return p.client.GetDevices(ctx)
 }
 
-func (p *PanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (panel.DeviceHandoffDecision, error) {
-	return p.client.AdmitDevice(ctx, userID, ip, local)
+func (p *PanelControlPlane) AdmitDevice(ctx context.Context, userID int, ip string, local []string, ordered bool) (panel.DeviceHandoffDecision, error) {
+	return p.client.AdmitDevice(ctx, userID, ip, local, ordered)
 }
 
 func (p *PanelControlPlane) CheckDevices(ctx context.Context) (panel.DeviceHandoffChecks, error) {

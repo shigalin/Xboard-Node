@@ -51,15 +51,17 @@ type DeviceHandoffDecision struct {
 	RemainingMS int64  `json:"remaining_ms"`
 	BanUntil    int64  `json:"ban_until"`
 	CompanionIP string `json:"companion_ip"`
+	Order       int64  `json:"order"`
+	Busy        bool   `json:"busy"`
 }
 
-func (c *Client) AdmitDevice(ctx context.Context, userID int, ip string, local []string) (DeviceHandoffDecision, error) {
+func (c *Client) AdmitDevice(ctx context.Context, userID int, ip string, local []string, ordered bool) (DeviceHandoffDecision, error) {
 	if local == nil {
 		local = []string{}
 	}
 	var decision DeviceHandoffDecision
 	err := c.deviceHandoff(ctx, map[string]interface{}{
-		"user_id": userID, "ip": ip, "local_ips": local,
+		"user_id": userID, "ip": ip, "local_ips": local, "ordered": ordered,
 	}, &decision)
 	return decision, err
 }
