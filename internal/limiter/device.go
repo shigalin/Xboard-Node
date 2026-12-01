@@ -34,8 +34,16 @@ var ErrDeviceFamily = fmt.Errorf("%w by the other address family", ErrDeviceLimi
 var ErrConnectionClosed = errors.New("connection already closed")
 var ErrUserRevoked = errors.New("user identity revoked")
 
+type localDeviceIP struct {
+	count int
+	// Whether a remote node already reported this IP when its continuous local occupancy began.
+	remoteFirst bool
+	// Latest possible remote departure before this local occupancy began.
+	priorDeparture uint64
+}
+
 type deviceUser struct {
-	ips      map[string]int
+	ips      map[string]localDeviceIP
 	conns    map[string]*DeviceLease
 	banUntil time.Time
 	panelBan bool
@@ -50,6 +58,9 @@ type deviceUser struct {
 	replacedAt        []deviceReplacement
 	admissionRevision uint64 // invalidate evidence and in-flight decisions when the limit changes
 	remoteDepartures  map[string]remoteDeparture
+	// Older cached approvals can outlive the per-IP history. Once a record
+	// is discarded we cannot prove a subsequently opened local IP was new.
+	forgottenDeparture uint64
 }
 
 type remoteDeparture struct {
@@ -342,7 +353,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 		limit = m.admissionLimitLocked(userID, uuid, limit, approved != nil)
 		u := m.users[userID]
 		if u == nil {
-			u = &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
+			u = &deviceUser{ips: make(map[string]localDeviceIP), conns: make(map[string]*DeviceLease)}
 			m.users[userID] = u
 		}
 		admission, closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved)
@@ -379,7 +390,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 		m.nextID++
 		l := &DeviceLease{manager: m, userID: userID, uuid: uuid, ip: ip, limit: limit, number: m.nextID, id: strconv.FormatUint(m.nextID, 36)}
 		l.opened = time.Since(deviceActivityStart).Nanoseconds()
-		u.ips[ip]++
+		u.enterLocked(ip, m.remoteLocked(userID)[ip] != 0)
 		u.conns[l.id] = l
 		m.conns[l.id] = l
 		m.scoped[l.id] = l
@@ -449,7 +460,7 @@ func handoffLocalKey(local []string) string {
 
 // coversLocal checks which local addresses a reply can cover. Only an admission
 // that leaves the existing addresses connected can add a companion address.
-func (c *handoffCall) coversLocal(local []string, ip string, closesIPs bool) bool {
+func (c *handoffCall) coversLocal(local []string, ip string, remote map[string]uint64, closesIPs bool) bool {
 	if slices.Equal(c.local, local) {
 		return true
 	}
@@ -459,11 +470,25 @@ func (c *handoffCall) coversLocal(local []string, ip string, closesIPs bool) boo
 	v6 := countedIPv6(ip).IsValid()
 	companion := false
 	for _, held := range local {
-		if held == ip || c.known[held] != 0 {
+		if held == ip {
 			continue
 		}
 		if _, known := slices.BinarySearch(c.local, held); known {
 			continue
+		}
+		if since := c.known[held]; since != 0 {
+			if remote[held] != since {
+				return false
+			}
+			continue
+		}
+		// Only a new local address can be paired without confirmation.
+		// A remote address, including one that came and went during the
+		// request, must belong to the lifetime the panel approved.
+		presence := c.key.owner.ips[held]
+		if presence.priorDeparture > c.asked || presence.remoteFirst &&
+			(held != c.companion || c.key.owner.remoteDepartures[held].snapshot > c.asked) {
+			return false
 		}
 		if companion || countedIPv6(held).IsValid() == v6 || c.companion != "" && held != c.companion {
 			return false
@@ -528,7 +553,10 @@ func (m *DeviceManager) handoffCurrentLocked(u *deviceUser, userID int, ip strin
 		return false
 	}
 	for existing, since := range m.remoteLocked(userID) {
-		if u.ips[existing] > 0 || since <= approval.asked {
+		if existing == ip || since <= approval.asked {
+			continue
+		}
+		if held := u.ips[existing]; held.count > 0 && !held.remoteFirst && held.priorDeparture <= approval.asked {
 			continue
 		}
 		if existing != approval.companion {
@@ -547,8 +575,8 @@ func (m *DeviceManager) handoffCurrentLocked(u *deviceUser, userID int, ip strin
 
 func localIPs(u *deviceUser, removed string) []string {
 	ips := make([]string, 0, len(u.ips))
-	for ip, count := range u.ips {
-		if ip != removed || count > 1 {
+	for ip, held := range u.ips {
+		if ip != removed || held.count > 1 {
 			ips = append(ips, ip)
 		}
 	}
@@ -595,7 +623,7 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 	}
 	local.add(ip)
 	if local.count() > limit {
-		admission.replacement = u.ips[ip] == 0
+		admission.replacement = u.ips[ip].count == 0
 		replaced := u.replacedBy(admission.local, ip, limit, local)
 		if len(replaced) == 0 {
 			// After a limit decrease, the other family can be over the new
@@ -620,13 +648,14 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 	// A successful REST reply can arrive while WebSocket is disconnected.
 	// Check its scope against the last snapshot before saving the approval.
 	if fresh || approved != nil {
+		remote := m.remoteLocked(uid)
 		if approved != nil && approved.key.limit == limit && approved.key.owner == u && approved.key.revision == u.admissionRevision {
 			slices.Sort(admission.local)
-			if approved.coversLocal(admission.local, ip, len(admission.replaced) > 0) {
+			if approved.coversLocal(admission.local, ip, remote, len(admission.replaced) > 0) {
 				admission.approved = approved
 			}
 		}
-		for existing, since := range m.remoteLocked(uid) {
+		for existing, since := range remote {
 			local.add(existing)
 			if admission.approved != nil && existing != ip && since > approved.asked {
 				if _, held := slices.BinarySearch(admission.local, existing); !held {
@@ -822,7 +851,7 @@ func (m *DeviceManager) ApplyDeviceBans(bans map[int]int64) {
 		}
 		u := m.users[uid]
 		if u == nil {
-			u = &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
+			u = &deviceUser{ips: make(map[string]localDeviceIP), conns: make(map[string]*DeviceLease)}
 			m.users[uid] = u
 		}
 		if u.panelBan && !until.After(u.banUntil) {
@@ -1042,7 +1071,11 @@ func (u *deviceUser) recordRemoteDepartures(left map[string]uint64, snapshot uin
 
 func (u *deviceUser) expireRemoteDepartures(now time.Time) {
 	maps.DeleteFunc(u.remoteDepartures, func(_ string, left remoteDeparture) bool {
-		return now.Sub(left.at) >= handoffAdmissionTimeout
+		if now.Sub(left.at) < handoffAdmissionTimeout {
+			return false
+		}
+		u.forgottenDeparture = max(u.forgottenDeparture, left.snapshot)
+		return true
 	})
 	if len(u.remoteDepartures) == 0 {
 		u.remoteDepartures = nil
@@ -1203,17 +1236,29 @@ func (m *DeviceManager) releaseLocked(l *DeviceLease) func() {
 // leaveLocked gives up the lease's IP, unless its client's absence already did.
 // The IP keeps the lease's last uplink while other connections hold it open, and
 // nothing once none do.
+func (u *deviceUser) enterLocked(ip string, remote bool) {
+	held := u.ips[ip]
+	if held.count == 0 {
+		held.remoteFirst = remote
+		held.priorDeparture = max(u.remoteDepartures[ip].snapshot, u.forgottenDeparture)
+	}
+	held.count++
+	u.ips[ip] = held
+}
+
 func (u *deviceUser) leaveLocked(l *DeviceLease) {
 	if l.away {
 		return
 	}
-	u.ips[l.ip]--
-	if u.ips[l.ip] == 0 {
+	held := u.ips[l.ip]
+	held.count--
+	if held.count == 0 {
 		delete(u.ips, l.ip)
 		delete(u.approved, l.ip)
 		delete(u.uplink, l.ip)
 		return
 	}
+	u.ips[l.ip] = held
 	if at := l.activity.Load(); at > u.uplink[l.ip] {
 		if u.uplink == nil {
 			u.uplink = make(map[string]int64)
@@ -1361,7 +1406,7 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 			continue
 		}
 		l.away = false
-		u.ips[l.ip]++
+		u.enterLocked(l.ip, m.remoteLocked(l.userID)[l.ip] != 0)
 	}
 	m.mu.Unlock()
 	closeDevices(closers)
@@ -1370,7 +1415,7 @@ func (m *DeviceManager) UpdatePeers(peers TCPPeers) {
 // restoreIPLocked uses the live local set and the snapshot's remote addresses.
 // It builds the union once per returning user, then adds each accepted IP.
 func (m *DeviceManager) restoreIPLocked(selected map[int]*deviceSet, l *DeviceLease, u *deviceUser, limit int, globalFresh bool) bool {
-	if u.ips[l.ip] > 0 {
+	if u.ips[l.ip].count > 0 {
 		return true
 	}
 	devices := selected[l.userID]
@@ -1503,7 +1548,7 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		// The lease itself moves to the new IP; the others of a replaced IP end.
 		closers = m.replaceLocked(u, ip, admission, l)
 		// Add first: rebinding the only lease to its own IP keeps the approval.
-		u.ips[ip]++
+		u.enterLocked(ip, m.remoteLocked(l.userID)[ip] != 0)
 		u.leaveLocked(l)
 		if l.ip != ip {
 			l.activity.Store(0)

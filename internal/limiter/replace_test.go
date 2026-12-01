@@ -931,3 +931,97 @@ func TestDeviceBansLeavePublishedSnapshotsAlone(t *testing.T) {
 		t.Fatalf("%d banned accounts are listed", len(m.remote))
 	}
 }
+
+// A remote IP that left the snapshot during a handoff wait and reconnected
+// locally was no longer visible to the panel when it answered, so the approval
+// must not be consumed without rechecking with the new local IP.
+func TestHandoffRechecksWhenDepartedRemoteIPAppearsLocally(t *testing.T) {
+	m, _ := testDeviceManager()
+	m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.1", "192.0.2.2"}})
+	var askedLocal [][]string
+	denied := errors.New("conflict with moved local IP")
+	m.SetDeviceHandoff(func(_ context.Context, _ int, _ string, local []string) (string, error) {
+		askedLocal = append(askedLocal, slices.Clone(local))
+		if len(askedLocal) == 1 {
+			// 192.0.2.1 leaves the remote node and connects locally (fits limit 2 with 192.0.2.2).
+			m.UpdateGlobalDevices(map[int][]string{1: {"192.0.2.2"}})
+			mustAcquire(t, m, 1, "192.0.2.1", 2)
+			return "", nil
+		}
+		return "", denied
+	})
+	if _, err := m.Acquire(1, "", "198.51.100.3", 2); !errors.Is(err, denied) {
+		t.Fatalf("stale approval consumed after remote IP moved locally: err=%v, calls=%v", err, askedLocal)
+	}
+	if len(askedLocal) != 2 || len(askedLocal[0]) != 0 || !slices.Equal(askedLocal[1], []string{"192.0.2.1"}) {
+		t.Fatalf("asked local sets = %v, want [[] [192.0.2.1]]", askedLocal)
+	}
+}
+
+// A local address of the other family can accompany the incoming IP. An
+// address previously observed remotely needs a current panel decision.
+func TestHandoffChecksWhereTheOtherFamilyWasFirstSeen(t *testing.T) {
+	for _, families := range [][4]string{
+		{"198.51.100.10", "2001:db8::8", "192.0.2.1", "192.0.2.2"},
+		{"2001:db8::10", "198.51.100.8", "2001:db8:3::1", "2001:db8:3::2"},
+	} {
+		ip, held := families[0], families[1]
+		base := []string{families[2], families[3]}
+		withHeld := append(slices.Clone(base), held)
+		for _, localFirst := range []bool{false, true} {
+			m, _ := testDeviceManager()
+			m.UpdateGlobalDevices(map[int][]string{1: base})
+			calls := 0
+			denied := errors.New("changed local scope")
+			m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+				calls++
+				if calls > 1 {
+					return "", denied
+				}
+				if localFirst {
+					mustAcquire(t, m, 1, held, 2)
+				}
+				m.UpdateGlobalDevices(map[int][]string{1: withHeld})
+				m.UpdateGlobalDevices(map[int][]string{1: base})
+				if !localFirst {
+					mustAcquire(t, m, 1, held, 2)
+				}
+				return "", nil
+			})
+			_, err := m.Acquire(1, "", ip, 2)
+			if localFirst && (err != nil || calls != 1) || !localFirst && (!errors.Is(err, denied) || calls != 2) {
+				t.Fatalf("incoming %s, local first %v: calls=%d, error=%v", ip, localFirst, calls, err)
+			}
+		}
+	}
+}
+
+// An approval lasts as long as its IP stays connected. It must still detect
+// a returning remote address after the short in-flight history was cleaned.
+func TestCachedHandoffRechecksRemoteReturnAfterHistoryExpires(t *testing.T) {
+	m, now := testDeviceManager()
+	const newcomer, held = "198.51.100.10", "2001:db8::8"
+	base := []string{"192.0.2.1", "192.0.2.2"}
+	withHeld := append(slices.Clone(base), held)
+	m.UpdateGlobalDevices(map[int][]string{1: base})
+	requests := 0
+	denied := errors.New("scope changed")
+	m.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) {
+		requests++
+		if requests == 1 {
+			return "", nil
+		}
+		return "", denied
+	})
+	mustAcquire(t, m, 1, newcomer, 2)
+	m.UpdateGlobalDevices(map[int][]string{1: withHeld})
+	m.UpdateGlobalDevices(map[int][]string{1: base})
+	*now = now.Add(handoffAdmissionTimeout + time.Second)
+	m.Snapshot()
+	m.ClearGlobalDevices()
+	mustAcquire(t, m, 1, held, 2)
+	m.UpdateGlobalDevices(map[int][]string{1: withHeld})
+	if _, err := m.Acquire(1, "", newcomer, 2); !errors.Is(err, denied) || requests != 2 {
+		t.Fatalf("requests=%d, error=%v", requests, err)
+	}
+}

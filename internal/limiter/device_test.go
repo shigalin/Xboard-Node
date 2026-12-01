@@ -934,7 +934,7 @@ func TestDeviceHandoffAnsweredRequestIsNotJoined(t *testing.T) {
 	manager.SetDeviceHandoff(func(context.Context, int, string, []string) (string, error) { calls++; return "", nil })
 	// A connection that has not yet picked up its answer.
 	manager.mu.Lock()
-	user := &deviceUser{ips: make(map[string]int), conns: make(map[string]*DeviceLease)}
+	user := &deviceUser{ips: make(map[string]localDeviceIP), conns: make(map[string]*DeviceLease)}
 	user.setReplacementLimit(1)
 	manager.users[1] = user
 	call := manager.joinHandoffLocked(context.Background(), user, 1, "198.51.100.2", deviceAdmission{deviceCount: 2}, 1)
@@ -1733,9 +1733,9 @@ func TestAnAwayClientKeepsItsConnectionButNotItsPlace(t *testing.T) {
 				t.Fatalf("released lease still holds its IP: %v", alive)
 			}
 			if u := manager.users[1]; u != nil {
-				for ip, n := range u.ips {
-					if n <= 0 {
-						t.Fatalf("count of %s is %d", ip, n)
+				for ip, held := range u.ips {
+					if held.count <= 0 {
+						t.Fatalf("count of %s is %d", ip, held.count)
 					}
 				}
 			}
@@ -1770,8 +1770,8 @@ func TestAnAwayLeaseIsBannedRevokedAndRebound(t *testing.T) {
 			want := map[string]int{"rebind to the same IP": 1, "rebind to another IP": 1}[name]
 			total := 0
 			if u := manager.users[1]; u != nil {
-				for _, n := range u.ips {
-					total += n
+				for _, held := range u.ips {
+					total += held.count
 				}
 			}
 			if total != want {
@@ -1869,7 +1869,9 @@ func TestAnIPIsHeldByTheLeasesThatAreNotAway(t *testing.T) {
 			}
 			got := map[string]int{}
 			if u := manager.users[1]; u != nil {
-				got = u.ips
+				for ip, held := range u.ips {
+					got[ip] = held.count
+				}
 			}
 			if !maps.Equal(got, want) {
 				t.Fatalf("seed %d, step %d: IPs %v, want %v", seed, step, got, want)
