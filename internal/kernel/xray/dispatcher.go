@@ -68,8 +68,9 @@ type LimitDispatcher struct {
 	innerDisp       routing.Dispatcher
 	mu              sync.RWMutex
 	devices         *limiter.DeviceManager
-	directTCP       bool // set before the instance starts
-	proxyHeaders    bool // set from the generated inbound before the instance starts
+	directTCP       bool   // set before the instance starts
+	listenPort      uint16 // set from the node's ServerPort before the instance starts
+	proxyHeaders    bool   // set from the generated inbound before the instance starts
 	emailToUID      map[string]int
 	deviceLimits    map[string]int
 	uuidByUID       map[int]string
@@ -125,9 +126,17 @@ func (d *LimitDispatcher) clientSource(ctx context.Context) limiter.TCPSource {
 	if !d.directTCP || inbound.Source.Network != net.Network_TCP {
 		return limiter.TCPSource{}
 	}
+	port := d.listenPort
+	if port == 0 {
+		port = inbound.Local.Port.Value()
+	} else if d.proxyHeaders && inbound.Local.Port.Value() != 0 && inbound.Local.Port.Value() != port {
+		// PROXY headers replace Local.Port with the relay's destination port.
+		// The TCP connection on this host belongs to the relay, not the client.
+		return limiter.TCPSource{}
+	}
 	addr, _ := netip.AddrFromSlice(inbound.Source.Address.IP())
 	return limiter.TCPSource{
-		Port: inbound.Local.Port.Value(), Client: netip.AddrPortFrom(addr, inbound.Source.Port.Value()),
+		Port: port, Client: netip.AddrPortFrom(addr, inbound.Source.Port.Value()),
 		ProxyHeaders: d.proxyHeaders,
 	}
 }

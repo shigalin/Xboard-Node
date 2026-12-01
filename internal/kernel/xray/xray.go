@@ -202,6 +202,7 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	x.attachDispatcher(ld)
 	if ld != nil {
 		ld.directTCP = nodeConfig.DirectTCP()
+		ld.listenPort = uint16(nodeConfig.ServerPort)
 		ld.proxyHeaders = inboundUsesProxyHeaders(cfgMap)
 	}
 	x.configureDispatcher(ld, users)

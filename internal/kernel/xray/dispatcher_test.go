@@ -433,3 +433,33 @@ func TestLinksRecordUplinkWithOrWithoutHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestClientSourceUsesListenPortAndIgnoresRelayedProxyPort(t *testing.T) {
+	ctxWithLocal := func(localPort uint16) context.Context {
+		return session.ContextWithInbound(context.Background(), &session.Inbound{
+			User:   &protocol.MemoryUser{Email: userEmail(1)},
+			Source: net.TCPDestination(net.ParseAddress("192.0.2.1"), 12345),
+			Local:  net.TCPDestination(net.ParseAddress("127.0.0.1"), net.Port(localPort)),
+		})
+	}
+	ld := newTestDispatcher()
+	ld.directTCP = true
+	ld.listenPort = 443
+	ld.proxyHeaders = true
+
+	// A relay forwarding traffic from child port 10443 rewrites Local.Port via PROXY protocol.
+	if got := ld.clientSource(ctxWithLocal(10443)); got != (limiter.TCPSource{}) {
+		t.Fatalf("relayed PROXY port leaked into source: %+v", got)
+	}
+	// A direct client reaching the listener keeps the listener port and ProxyHeaders marker.
+	got := ld.clientSource(ctxWithLocal(443))
+	if got.Port != 443 || !got.ProxyHeaders || got.Client.Port() != 12345 {
+		t.Fatalf("direct connection on PROXY-enabled listener: got %+v", got)
+	}
+	// Without PROXY headers, the configured listen port is authoritative.
+	ld.proxyHeaders = false
+	got = ld.clientSource(ctxWithLocal(9999))
+	if got.Port != 443 || got.ProxyHeaders {
+		t.Fatalf("non-PROXY listener should use listenPort 443, got %+v", got)
+	}
+}
