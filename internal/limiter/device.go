@@ -291,6 +291,15 @@ func (s *deviceSet) count() int {
 	return max(len(s.v4), len(s.v6))
 }
 
+func (s *deviceSet) addresses() []string {
+	ips := make([]string, 0, len(s.v4)+len(s.v6))
+	ips = slices.AppendSeq(ips, maps.Keys(s.v4))
+	for addr := range s.v6 {
+		ips = append(ips, addr.String())
+	}
+	return ips
+}
+
 // CountDevices returns the device count of one user's online IPs.
 func CountDevices(ips map[string]bool) int {
 	var s deviceSet
@@ -356,7 +365,7 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 			u = &deviceUser{ips: make(map[string]localDeviceIP), conns: make(map[string]*DeviceLease)}
 			m.users[userID] = u
 		}
-		admission, closers, kicked, err := m.checkLocked(u, userID, ip, limit, "", approved)
+		admission, closers, banIPs, err := m.checkLocked(u, userID, ip, limit, "", approved)
 		if err != nil {
 			if err == ErrDeviceHandoff {
 				if stopWaiting == nil {
@@ -375,8 +384,8 @@ func (m *DeviceManager) AcquireContext(ctx context.Context, userID int, uuid, ip
 				continue
 			}
 			m.mu.Unlock()
-			if kicked {
-				logDeviceKick(userID, ip, limit)
+			if len(banIPs) > 0 {
+				logDeviceKick(userID, ip, limit, banIPs)
 			}
 			closeDevices(closers)
 			return nil, err
@@ -605,16 +614,16 @@ type deviceAdmission struct {
 
 // checkLocked applies local limits first. A panel conflict can be resolved
 // without keeping the manager locked through network I/O.
-func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int, removed string, approved *handoffCall) (deviceAdmission, []func(), bool, error) {
+func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int, removed string, approved *handoffCall) (deviceAdmission, []func(), []string, error) {
 	var admission deviceAdmission
 	now := m.now()
 	u.setReplacementLimit(limit)
 	if now.Before(u.banUntil) && (limit > 0 || m.pendingBans != nil) {
-		return admission, nil, false, ErrDeviceLimit
+		return admission, nil, nil, ErrDeviceLimit
 	}
 	// Rebinding an open lease to the same IP only changes its carrier.
 	if limit <= 0 || m.handoff != nil && removed != "" && ip == removed {
-		return admission, nil, false, nil
+		return admission, nil, nil, nil
 	}
 	admission.local = localIPs(u, removed)
 	var local deviceSet
@@ -629,9 +638,9 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 			// After a limit decrease, the other family can be over the new
 			// limit. Its addresses cannot be replaced by this connection.
 			if !admission.replacement {
-				return admission, nil, false, nil
+				return admission, nil, nil, nil
 			}
-			return admission, nil, false, ErrDeviceFamily
+			return admission, nil, nil, ErrDeviceFamily
 		}
 		admission.replaced = make(map[string]bool, len(replaced))
 		for _, victim := range replaced {
@@ -676,21 +685,23 @@ func (m *DeviceManager) checkLocked(u *deviceUser, uid int, ip string, limit int
 		if admission.deviceCount > limit && admission.approved == nil {
 			if m.handoff == nil {
 				if fresh {
-					return admission, m.banLocked(uid, u, now), true, ErrDeviceLimit
+					closers, ips := m.banLocked(uid, u, now, ip, local)
+					return admission, closers, ips, ErrDeviceLimit
 				}
 			} else if len(admission.replaced) > 0 || !m.handoffCurrentLocked(u, uid, ip, limit, admission.deviceCount) {
 				// REST has already answered this handoff. Don't fall back
 				// to local-only admission just because WebSocket went down.
-				return admission, nil, false, ErrDeviceHandoff
+				return admission, nil, nil, ErrDeviceHandoff
 			}
 		}
 	}
 	// A panel refusal leaves the earlier IP connected and does not count as a
 	// replacement, including when admitting it would have started a ban.
 	if admission.replacement && u.replacements(now, countedIPv6(ip).IsValid()) >= replacementsPerDevice*limit {
-		return admission, m.banLocked(uid, u, now), true, ErrDeviceLimit
+		closers, ips := m.banLocked(uid, u, now, ip, deviceSet{})
+		return admission, closers, ips, ErrDeviceLimit
 	}
-	return admission, nil, false, nil
+	return admission, nil, nil, nil
 }
 
 // countedIPv6 returns the same unzoned IPv6 address used by deviceSet.
@@ -817,7 +828,13 @@ func (m *DeviceManager) replaceLocked(u *deviceUser, ip string, admission device
 	return closers
 }
 
-func (m *DeviceManager) banLocked(uid int, u *deviceUser, now time.Time) []func() {
+func (m *DeviceManager) banLocked(uid int, u *deviceUser, now time.Time, incoming string, ips deviceSet) ([]func(), []string) {
+	// Capture the held addresses before releasing the leases, including ones
+	// the admission check proposed replacing or moving.
+	for ip := range u.ips {
+		ips.add(ip)
+	}
+	ips.add(incoming)
 	u.panelBan = false
 	u.banUntil = now.Add(m.cooldown)
 	if m.pendingBans != nil {
@@ -828,7 +845,7 @@ func (m *DeviceManager) banLocked(uid int, u *deviceUser, now time.Time) []func(
 		default:
 		}
 	}
-	return m.closeUserLocked(u)
+	return m.closeUserLocked(u), ips.addresses()
 }
 
 // ApplyDeviceBans installs authoritative deadlines without extending a ban on
@@ -951,9 +968,10 @@ func (m *DeviceManager) AcknowledgeDeviceBans(reports map[int]int64, sent, setti
 
 // logDeviceKick reports a breach that arms the cooldown. Refusals during the
 // cooldown are routine and left to the kernels' debug logs.
-func logDeviceKick(uid int, ip string, limit int) {
+func logDeviceKick(uid int, ip string, limit int, ips []string) {
+	slices.Sort(ips)
 	nlog.Core().Info("device limit exceeded, kicking user and rejecting connection",
-		"userID", uid, "ip", ip, "limit", limit)
+		"userID", uid, "ip", ip, "limit", limit, "ips", strings.Join(ips, ","))
 }
 
 func logDeviceReplaced(uid int, ip string, replaced map[string]bool) {
@@ -1517,7 +1535,7 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 		if l.away {
 			oldIP = "" // already given up
 		}
-		admission, closers, kicked, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved)
+		admission, closers, banIPs, err := m.checkLocked(u, l.userID, ip, limit, oldIP, approved)
 		if err != nil {
 			if err == ErrDeviceHandoff {
 				if stopWaiting == nil {
@@ -1536,8 +1554,8 @@ func (l *DeviceLease) RebindContext(ctx context.Context, uuid, ip string, limit 
 				continue
 			}
 			m.mu.Unlock()
-			if kicked {
-				logDeviceKick(l.userID, ip, limit)
+			if len(banIPs) > 0 {
+				logDeviceKick(l.userID, ip, limit, banIPs)
 			}
 			closeDevices(closers)
 			return err
