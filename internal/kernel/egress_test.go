@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,234 +176,202 @@ func TestLookupSystemIPs_DoesNotJoinDefaultResolverLookup(t *testing.T) {
 	}
 }
 
-// Callers that miss the cache together must not probe concurrently: a probe
-// that started earlier can sample the routes later, so no start order tells
-// which result is newer. They must not wait for the running probe either:
-// DetectEgress has no deadline, and a dialer must not wait past its own. A
-// caller that misses while a probe runs gets the cached value at once.
-func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
+// egressHarness replaces the route probe for one test. Every probe call
+// blocks until release and returns result.
+type egressHarness struct {
+	result       EgressProfile
+	calls        atomic.Int32
+	entered      chan struct{}
+	release      chan struct{}
+	releaseProbe func()
+	callers      sync.WaitGroup
+}
+
+// newEgressHarness sets the cache to cached (expired; stored if stored) and
+// installs a blocking probe. Cleanup releases the probe, waits for every
+// caller the test started and for the probe, and only then restores the
+// globals: a caller that ran after the restore would store into the next
+// test's cache.
+func newEgressHarness(t *testing.T, cached EgressProfile, stored bool, result EgressProfile) *egressHarness {
+	t.Helper()
+	h := &egressHarness{result: result, entered: make(chan struct{}, 64), release: make(chan struct{})}
+	h.releaseProbe = sync.OnceFunc(func() { close(h.release) })
+
 	origProbe := probeEgress
 	egressCacheMu.Lock()
+	running := egressProbe != nil
 	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
-	cached := EgressProfile{HasIPv4: true}
-	egressCacheVal, egressCacheExpiry, egressCacheStored = cached, time.Time{}, true
+	egressCacheVal, egressCacheExpiry, egressCacheStored = cached, time.Time{}, stored
 	egressCacheMu.Unlock()
+	if running {
+		t.Fatal("a probe from an earlier test is still running")
+	}
+	probeEgress = func() EgressProfile {
+		h.calls.Add(1)
+		select {
+		case h.entered <- struct{}{}:
+		default:
+		}
+		<-h.release
+		return h.result
+	}
+
 	t.Cleanup(func() {
+		h.releaseProbe()
+		callersDone := make(chan struct{})
+		go func() {
+			h.callers.Wait()
+			close(callersDone)
+		}()
+		select {
+		case <-callersDone:
+		case <-time.After(5 * time.Second):
+			t.Error("a caller did not return after the probe was released")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			egressCacheMu.Lock()
+			running := egressProbe != nil
+			egressCacheMu.Unlock()
+			if !running {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Error("the probe did not end after its release")
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 		probeEgress = origProbe
 		egressCacheMu.Lock()
 		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
 		egressCacheMu.Unlock()
 	})
+	return h
+}
 
-	running := EgressProfile{HasIPv6: true}
-	other := EgressProfile{HasIPv4: true, HasIPv6: true}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	releaseProbe := endProbeOnCleanup(t, release)
-	var mu sync.Mutex
-	var calls int
-	probeEgress = func() EgressProfile {
-		mu.Lock()
-		calls++
-		first := calls == 1
-		mu.Unlock()
-		if first {
-			close(entered)
-			<-release
-			return running
-		}
-		return other
-	}
+// callEgress runs fn in a caller the cleanup waits for and returns its result.
+func callEgress[T any](h *egressHarness, fn func() T) <-chan T {
+	out := make(chan T, 1)
+	h.callers.Add(1)
+	go func() {
+		defer h.callers.Done()
+		out <- fn()
+	}()
+	return out
+}
 
-	firstDone := make(chan EgressProfile, 1)
-	go func() { firstDone <- detectEgressCached() }()
-	<-entered
-	secondDone := make(chan EgressProfile, 1)
-	go func() { secondDone <- detectEgressCached() }()
+// receive fails the test instead of hanging when ch stays empty.
+func receive[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
 	select {
-	case got := <-secondDone:
-		if got != cached {
-			t.Errorf("second caller = %+v while the probe ran, want the cached %+v", got, cached)
-		}
+	case v := <-ch:
+		return v
 	case <-time.After(5 * time.Second):
-		t.Fatal("second caller waited for the running probe")
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
 	}
-	releaseProbe()
-	if got := <-firstDone; got != running {
-		t.Errorf("first caller = %+v, want %+v", got, running)
+}
+
+// pending reports a value that arrived on ch within 50 ms.
+func pending[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Errorf("%s returned %+v before the probe finished", what, v)
+	case <-time.After(50 * time.Millisecond):
 	}
-	if got := detectEgressCached(); got != running {
-		t.Errorf("cache = %+v, want %+v", got, running)
+}
+
+func (h *egressHarness) cache() (EgressProfile, bool) {
+	egressCacheMu.Lock()
+	defer egressCacheMu.Unlock()
+	return egressCacheVal, egressCacheStored
+}
+
+type egressResult struct {
+	profile EgressProfile
+	err     error
+}
+
+func detectWithin(h *egressHarness, ctx context.Context) <-chan egressResult {
+	return callEgress(h, func() egressResult {
+		p, err := DetectEgressContext(ctx)
+		return egressResult{p, err}
+	})
+}
+
+// Before any probe has stored a value, a dial waits for the probe only until
+// its own deadline, and later dials join the same probe: a caller whose dials
+// keep timing out must not leave a probe behind for each of them. A sing-box
+// config build waits for the result instead of building on a zero profile.
+func TestDetectEgressColdStartRunsOneProbe(t *testing.T) {
+	slow := EgressProfile{HasIPv6: true}
+	h := newEgressHarness(t, EgressProfile{}, false, slow)
+
+	for i := range 12 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		got := receive(t, detectWithin(h, ctx), "a dial waiting for the probe")
+		cancel()
+		if got.err != context.DeadlineExceeded {
+			t.Fatalf("dial %d: DetectEgressContext = %+v, %v; want %v", i, got.profile, got.err, context.DeadlineExceeded)
+		}
+		if i == 0 {
+			receive(t, h.entered, "the probe to start")
+		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 1 {
+	if p, stored := h.cache(); stored || p != (EgressProfile{}) {
+		t.Errorf("cache = %+v (stored %v) before the probe finished", p, stored)
+	}
+	build := callEgress(h, detectEgressCached)
+	pending(t, build, "DetectEgress")
+
+	h.releaseProbe()
+	if got := receive(t, build, "DetectEgress"); got != slow {
+		t.Errorf("DetectEgress = %+v, want %+v from the probe", got, slow)
+	}
+	if p, stored := h.cache(); !stored || p != slow {
+		t.Errorf("cache = %+v (stored %v), want %+v", p, stored, slow)
+	}
+	// Control: a fresh value answers even a context that has ended.
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := receive(t, detectWithin(h, ended), "a dial on a fresh cache"); got.err != nil || got.profile != slow {
+		t.Errorf("DetectEgressContext on a fresh cache = %+v, %v; want %+v", got.profile, got.err, slow)
+	}
+	if calls := h.calls.Load(); calls != 1 {
 		t.Errorf("probes = %d, want 1", calls)
 	}
 }
 
-// Before any probe has finished there is no cached value to return. A caller
-// that misses while the first probe runs probes for itself, without storing,
-// so it neither waits nor builds on a zero profile (a sing-box node of the
-// same process would bake that into its config).
-func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
-	origProbe := probeEgress
-	egressCacheMu.Lock()
-	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
-	egressCacheVal, egressCacheExpiry, egressCacheStored = EgressProfile{}, time.Time{}, false
-	egressCacheMu.Unlock()
-	t.Cleanup(func() {
-		probeEgress = origProbe
-		egressCacheMu.Lock()
-		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
-		egressCacheMu.Unlock()
-	})
+// When the value expires, dials take it at once while one probe refreshes it.
+// A sing-box config build waits for the refresh rather than baking in a value
+// that may be long out of date. Only that probe stores.
+func TestDetectEgressRefreshRunsOneProbe(t *testing.T) {
+	old := EgressProfile{HasIPv4: true}
+	fresh := EgressProfile{HasIPv6: true}
+	h := newEgressHarness(t, old, true, fresh)
 
-	first := EgressProfile{HasIPv6: true}
-	second := EgressProfile{HasIPv4: true, HasIPv6: true}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	releaseProbe := endProbeOnCleanup(t, release)
-	var mu sync.Mutex
-	var calls int
-	probeEgress = func() EgressProfile {
-		mu.Lock()
-		calls++
-		isFirst := calls == 1
-		mu.Unlock()
-		if isFirst {
-			close(entered)
-			<-release
-			return first
+	for i := range 5 {
+		got := receive(t, detectWithin(h, context.Background()), "a dial during the refresh")
+		if got.err != nil || got.profile != old {
+			t.Errorf("dial %d: DetectEgressContext = %+v, %v; want the stored %+v", i, got.profile, got.err, old)
 		}
-		return second
-	}
-
-	firstDone := make(chan EgressProfile, 1)
-	go func() { firstDone <- detectEgressCached() }()
-	<-entered
-	secondDone := make(chan EgressProfile, 1)
-	go func() { secondDone <- detectEgressCached() }()
-	select {
-	case got := <-secondDone:
-		if got != second {
-			t.Errorf("second caller = %+v, want its own probe %+v", got, second)
+		if i == 0 {
+			receive(t, h.entered, "the refresh to start")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("second caller waited for the first probe")
 	}
-	// Check before the first probe can overwrite an early cache write.
-	egressCacheMu.Lock()
-	value, expiry, stored := egressCacheVal, egressCacheExpiry, egressCacheStored
-	egressCacheMu.Unlock()
-	if value != (EgressProfile{}) || !expiry.IsZero() || stored {
-		t.Errorf("cache populated before the first probe completed: value=%+v expiry=%v stored=%v", value, expiry, stored)
-	}
+	build := callEgress(h, detectEgressCached)
+	pending(t, build, "DetectEgress")
 
-	releaseProbe()
-	if got := <-firstDone; got != first {
-		t.Errorf("first caller = %+v, want %+v", got, first)
+	h.releaseProbe()
+	if got := receive(t, build, "DetectEgress"); got != fresh {
+		t.Errorf("DetectEgress = %+v, want %+v from the refresh", got, fresh)
 	}
-	if got := detectEgressCached(); got != first {
-		t.Errorf("cache = %+v, want %+v from the first probe", got, first)
+	if got := receive(t, detectWithin(h, context.Background()), "a dial after the refresh"); got.err != nil || got.profile != fresh {
+		t.Errorf("DetectEgressContext after the refresh = %+v, %v; want %+v", got.profile, got.err, fresh)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 2 {
-		t.Errorf("probes = %d, want 2 (the third call must hit the cache)", calls)
-	}
-}
-
-// endProbeOnCleanup returns a function that lets a probe blocked on release
-// return. Cleanup calls it too, and waits for the probe to give up its slot,
-// before the restore registered earlier runs: a test that fails while the
-// probe is blocked would otherwise leave the slot taken for later tests.
-func endProbeOnCleanup(t *testing.T, release chan struct{}) func() {
-	t.Helper()
-	releaseProbe := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(func() {
-		releaseProbe()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			egressCacheMu.Lock()
-			probing := egressProbing
-			egressCacheMu.Unlock()
-			if !probing {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Error("the egress probe did not end after its release")
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	})
-	return releaseProbe
-}
-
-// A dial must not wait past its deadline for a probe, which has none. With no
-// cached value the caller runs the probe itself; it must still return when its
-// context ends, and the probe must still store its result for later dials.
-func TestDetectEgressContextEndsWithContext(t *testing.T) {
-	origProbe := probeEgress
-	egressCacheMu.Lock()
-	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
-	egressCacheVal, egressCacheExpiry, egressCacheStored = EgressProfile{}, time.Time{}, false
-	egressCacheMu.Unlock()
-	t.Cleanup(func() {
-		probeEgress = origProbe
-		egressCacheMu.Lock()
-		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
-		egressCacheMu.Unlock()
-	})
-
-	slow := EgressProfile{HasIPv6: true}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	releaseProbe := endProbeOnCleanup(t, release)
-	var once sync.Once
-	probeEgress = func() EgressProfile {
-		once.Do(func() { close(entered) })
-		<-release
-		return slow
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := DetectEgressContext(ctx)
-		done <- err
-	}()
-	<-entered
-	select {
-	case err := <-done:
-		if err != context.DeadlineExceeded {
-			t.Errorf("DetectEgressContext error = %v, want %v", err, context.DeadlineExceeded)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("DetectEgressContext waited for the probe past its context")
-	}
-
-	releaseProbe()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		egressCacheMu.Lock()
-		value, stored := egressCacheVal, egressCacheStored
-		egressCacheMu.Unlock()
-		if stored {
-			if value != slow {
-				t.Errorf("cache = %+v, want %+v from the probe", value, slow)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the probe did not store its result after the caller gave up")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	// Control: a fresh cache answers even a context that has already ended.
-	if got, err := DetectEgressContext(ctx); err != nil || got != slow {
-		t.Errorf("DetectEgressContext on a fresh cache = %+v, %v; want %+v, nil", got, err, slow)
+	if calls := h.calls.Load(); calls != 1 {
+		t.Errorf("probes = %d, want 1", calls)
 	}
 }
