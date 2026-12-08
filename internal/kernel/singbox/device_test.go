@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"maps"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	shadowsocks "github.com/sagernet/sing-shadowsocks"
 	"github.com/sagernet/sing-shadowsocks/shadowaead"
+	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	"github.com/sagernet/sing/common/buf"
 	singM "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -216,6 +219,14 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 }
 
 func TestShadowsocksPacketSourceFollowsItsActualTransport(t *testing.T) {
+	// The sing-box fork wraps an SS2022 UoT stream in its own connection
+	// before the UoT router sees it.
+	for _, cipher := range []string{"aes-128-gcm", "2022-blake3-aes-128-gcm"} {
+		t.Run(cipher, func(t *testing.T) { testShadowsocksPacketSource(t, cipher) })
+	}
+}
+
+func testShadowsocksPacketSource(t *testing.T, cipher string) {
 	user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
 	kernelInstance := New(config.KernelConfig{
 		Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
@@ -225,12 +236,24 @@ func TestShadowsocksPacketSourceFollowsItsActualTransport(t *testing.T) {
 		},
 	})
 	defer kernelInstance.Stop()
-	spec := &model.NodeSpec{Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: freePort(t), Cipher: "aes-128-gcm"}
+	spec := &model.NodeSpec{Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: freePort(t), Cipher: cipher}
+	ss2022 := strings.HasPrefix(cipher, "2022-")
+	if ss2022 {
+		spec.ServerKey = base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	}
 	if err := kernelInstance.Start(spec, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
 		t.Fatal(err)
 	}
 	defer kernelInstance.devices.CloseUser(user.ID)
-	method, err := shadowaead.New(spec.Cipher, nil, user.UUID)
+	var method shadowsocks.Method
+	var err error
+	if ss2022 {
+		userKey := make([]byte, 16) // as buildShadowsocks derives it
+		copy(userKey, user.UUID)
+		method, err = shadowaead_2022.NewWithPassword(cipher, spec.ServerKey+":"+base64.StdEncoding.EncodeToString(userKey), nil)
+	} else {
+		method, err = shadowaead.New(cipher, nil, user.UUID)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +294,39 @@ func TestShadowsocksPacketSourceFollowsItsActualTransport(t *testing.T) {
 				t.Fatal(err)
 			}
 			data := make([]byte, 64)
-			if n, _, err := target.ReadFrom(data); err != nil || string(data[:n]) != payload {
+			n, client, err := target.ReadFrom(data)
+			if err != nil || string(data[:n]) != payload {
 				t.Fatalf("UDP destination received %q, %v", data[:n], err)
+			}
+
+			// Replies go back through the tracked connection. Since sing
+			// de294b3, a UoT connection writes its header into the buffer's
+			// front headroom.
+			before, _, _, _ := kernelInstance.GetUserTraffic(context.Background())
+			var replied int64
+			for _, reply := range []string{"reply", strings.Repeat("r", 1200)} {
+				if _, err := target.WriteTo([]byte(reply), client); err != nil {
+					t.Fatal(err)
+				}
+				back := make([]byte, 2048)
+				n, _, err := packets.ReadFrom(back)
+				if err != nil || string(back[:n]) != reply {
+					t.Fatalf("client received %d bytes, %v; want %d bytes", n, err, len(reply))
+				}
+				replied += int64(len(reply))
+			}
+			// sing counts a packet after writing it, so the client can read
+			// the last reply before it is counted.
+			var grew int64
+			for wait := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				after, _, _, _ := kernelInstance.GetUserTraffic(context.Background())
+				grew = after[user.ID][1] - before[user.ID][1]
+				if grew >= replied || time.Now().After(wait) {
+					break
+				}
+			}
+			if grew != replied {
+				t.Fatalf("download counter grew by %d, want %d", grew, replied)
 			}
 
 			peer := netip.MustParseAddrPort(raw.LocalAddr().String())
