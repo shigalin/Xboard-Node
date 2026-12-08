@@ -87,6 +87,26 @@ func detectEgressCached() EgressProfile {
 	return p
 }
 
+// DetectEgressContext is the cached detection, bounded by ctx. A probe has no
+// deadline of its own, and a dial must not wait past its own. A probe still
+// running when ctx ends finishes in the background and stores its result.
+func DetectEgressContext(ctx context.Context) (EgressProfile, error) {
+	egressCacheMu.Lock()
+	p, fresh := egressCacheVal, time.Now().Before(egressCacheExpiry)
+	egressCacheMu.Unlock()
+	if fresh {
+		return p, nil
+	}
+	done := make(chan EgressProfile, 1)
+	go func() { done <- detectEgressCached() }()
+	select {
+	case p := <-done:
+		return p, nil
+	case <-ctx.Done():
+		return EgressProfile{}, ctx.Err()
+	}
+}
+
 // probeEgress queries the routing table. Tests replace it to control timing.
 var probeEgress = func() EgressProfile {
 	return EgressProfile{

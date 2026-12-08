@@ -29,7 +29,7 @@ const (
 var defaultSystemDialer = &systemDialer{
 	inner:             &internet.DefaultSystemDialer{},
 	lookup:            kernel.LookupSystemIPs,
-	detectEgress:      func() kernel.EgressProfile { return kernel.DetectEgress() },
+	detectEgress:      kernel.DetectEgressContext,
 	fallbackDelay:     defaultFallbackDelay,
 	dialTimeout:       defaultDialTimeout,
 	minAttemptTimeout: defaultMinAttemptTimeout,
@@ -50,7 +50,7 @@ func init() {
 type systemDialer struct {
 	inner             internet.SystemDialer
 	lookup            func(ctx context.Context, host string) ([]netip.Addr, error)
-	detectEgress      func() kernel.EgressProfile
+	detectEgress      func(ctx context.Context) (kernel.EgressProfile, error)
 	fallbackDelay     time.Duration
 	dialTimeout       time.Duration
 	minAttemptTimeout time.Duration
@@ -91,7 +91,11 @@ func (d *systemDialer) Dial(ctx context.Context, src xnet.Address, dest xnet.Des
 
 	preferIPv6 := false
 	if d.detectEgress != nil {
-		preferIPv6 = d.detectEgress().PreferIPv6()
+		egress, err := d.detectEgress(dialCtx)
+		if err != nil {
+			return nil, err
+		}
+		preferIPv6 = egress.PreferIPv6()
 	}
 	primaries, fallbacks := partitionDialAddrs(addrs, src, preferIPv6)
 	if len(primaries) == 0 {

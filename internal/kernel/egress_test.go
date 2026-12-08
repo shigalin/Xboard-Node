@@ -340,3 +340,69 @@ func endProbeOnCleanup(t *testing.T, release chan struct{}) func() {
 	return releaseProbe
 }
 
+// A dial must not wait past its deadline for a probe, which has none. With no
+// cached value the caller runs the probe itself; it must still return when its
+// context ends, and the probe must still store its result for later dials.
+func TestDetectEgressContextEndsWithContext(t *testing.T) {
+	origProbe := probeEgress
+	egressCacheMu.Lock()
+	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
+	egressCacheVal, egressCacheExpiry, egressCacheStored = EgressProfile{}, time.Time{}, false
+	egressCacheMu.Unlock()
+	t.Cleanup(func() {
+		probeEgress = origProbe
+		egressCacheMu.Lock()
+		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
+		egressCacheMu.Unlock()
+	})
+
+	slow := EgressProfile{HasIPv6: true}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	releaseProbe := endProbeOnCleanup(t, release)
+	var once sync.Once
+	probeEgress = func() EgressProfile {
+		once.Do(func() { close(entered) })
+		<-release
+		return slow
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := DetectEgressContext(ctx)
+		done <- err
+	}()
+	<-entered
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Errorf("DetectEgressContext error = %v, want %v", err, context.DeadlineExceeded)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DetectEgressContext waited for the probe past its context")
+	}
+
+	releaseProbe()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		egressCacheMu.Lock()
+		value, stored := egressCacheVal, egressCacheStored
+		egressCacheMu.Unlock()
+		if stored {
+			if value != slow {
+				t.Errorf("cache = %+v, want %+v from the probe", value, slow)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the probe did not store its result after the caller gave up")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Control: a fresh cache answers even a context that has already ended.
+	if got, err := DetectEgressContext(ctx); err != nil || got != slow {
+		t.Errorf("DetectEgressContext on a fresh cache = %+v, %v; want %+v, nil", got, err, slow)
+	}
+}

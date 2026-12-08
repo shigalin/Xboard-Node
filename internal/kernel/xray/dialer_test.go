@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,11 @@ func (s *stubSystemDialer) Dial(ctx context.Context, src xnet.Address, dest xnet
 
 func (s *stubSystemDialer) DestIpAddress() xnet.IP { return nil }
 
+// fixedEgress reports profile without probing.
+func fixedEgress(profile kernel.EgressProfile) func(context.Context) (kernel.EgressProfile, error) {
+	return func(context.Context) (kernel.EgressProfile, error) { return profile, nil }
+}
+
 func TestSystemDialer_FallsBackToOtherAddressFamilyOnFailure(t *testing.T) {
 	v4 := netip.MustParseAddr("192.0.2.10")
 	v6 := netip.MustParseAddr("2001:db8::10")
@@ -61,7 +67,7 @@ func TestSystemDialer_FallsBackToOtherAddressFamilyOnFailure(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v6, v4}, nil
 		},
-		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		detectEgress:  fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		fallbackDelay: 150 * time.Millisecond,
 	}
 
@@ -103,7 +109,7 @@ func TestSystemDialer_BrokenIPv6DoesNotStallDualStack(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v6, v4}, nil
 		},
-		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		detectEgress:  fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		fallbackDelay: 150 * time.Millisecond,
 	}
 
@@ -141,7 +147,7 @@ func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v4, v6}, nil
 		},
-		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		detectEgress:  fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		fallbackDelay: fallbackDelay,
 	}
 
@@ -181,7 +187,7 @@ func TestSystemDialer_PureIPv6PrefersIPv6(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v4, v6}, nil
 		},
-		detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: false, HasIPv6: true} },
+		detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: false, HasIPv6: true}),
 		// The IPv4 lane starts only if the IPv6 lane fails, so a slow
 		// scheduler cannot start it before the IPv6 lane dials.
 		fallbackDelay: time.Hour,
@@ -326,7 +332,7 @@ func TestSystemDialer_EightIPv4ReachesEighthWithinBudget(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return addrs, nil
 		},
-		detectEgress:      func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true} },
+		detectEgress:      fixedEgress(kernel.EgressProfile{HasIPv4: true}),
 		fallbackDelay:     20 * time.Millisecond,
 		dialTimeout:       450 * time.Millisecond,
 		minAttemptTimeout: 50 * time.Millisecond,
@@ -375,7 +381,7 @@ func TestSystemDialer_SoleSlowIPv4NotEvictedByBlackholedIPv6Candidates(t *testin
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return addrs, nil
 		},
-		detectEgress:      func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		detectEgress:      fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		fallbackDelay:     20 * time.Millisecond,
 		dialTimeout:       400 * time.Millisecond,
 		minAttemptTimeout: 50 * time.Millisecond,
@@ -407,7 +413,7 @@ func TestSystemDialer_AllAddressesBlackholedRespectsOverallBudget(t *testing.T) 
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return addrs, nil
 		},
-		detectEgress:      func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true} },
+		detectEgress:      fixedEgress(kernel.EgressProfile{HasIPv4: true}),
 		fallbackDelay:     15 * time.Millisecond,
 		dialTimeout:       250 * time.Millisecond,
 		minAttemptTimeout: 50 * time.Millisecond,
@@ -445,7 +451,7 @@ func TestSystemDialer_OverallBudgetIncludesDNSLatency(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		},
-		detectEgress:      func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true} },
+		detectEgress:      fixedEgress(kernel.EgressProfile{HasIPv4: true}),
 		fallbackDelay:     20 * time.Millisecond,
 		dialTimeout:       350 * time.Millisecond,
 		minAttemptTimeout: 50 * time.Millisecond,
@@ -479,7 +485,7 @@ func TestSystemDialer_PreservesIPv6LinkLocalZone(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{ll}, nil
 		},
-		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv6: true} },
+		detectEgress:  fixedEgress(kernel.EgressProfile{HasIPv6: true}),
 		fallbackDelay: 50 * time.Millisecond,
 	}
 
@@ -510,7 +516,7 @@ func TestSystemDialer_CancelsLookupWhenCallerCancels(t *testing.T) {
 			close(lookupCanceled)
 			return nil, ctx.Err()
 		},
-		detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true} },
+		detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: true}),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -557,7 +563,7 @@ func TestSystemDialer_BypassesNonDomainAndNonTCPDestinations(t *testing.T) {
 					t.Fatalf("DNS lookup must not intercept %s destination", tc.name)
 					return nil, nil
 				},
-				detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: false, HasIPv6: true} },
+				detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: false, HasIPv6: true}),
 			}
 
 			conn, err := d.Dial(context.Background(), nil, tc.dest, nil)
@@ -593,7 +599,7 @@ func TestSystemDialer_AnyIPv6SendThroughKeepsIPv4AndConcreteFilters(t *testing.T
 			lookup: func(context.Context, string) ([]netip.Addr, error) {
 				return []netip.Addr{v6, v4}, nil
 			},
-			detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+			detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		}
 
 		conn, err := d.Dial(context.Background(), xnet.AnyIPv6, xnet.TCPDestination(xnet.DomainAddress("dual.example"), 443), nil)
@@ -620,7 +626,7 @@ func TestSystemDialer_AnyIPv6SendThroughKeepsIPv4AndConcreteFilters(t *testing.T
 			lookup: func(context.Context, string) ([]netip.Addr, error) {
 				return []netip.Addr{v4, v6}, nil
 			},
-			detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+			detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		}
 
 		concreteV6 := xnet.ParseAddress("2001:db8::1")
@@ -675,7 +681,7 @@ func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v4, v6}, nil
 		},
-		detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		detectEgress: fixedEgress(kernel.EgressProfile{HasIPv4: true, HasIPv6: true}),
 		// Short, so the test does not depend on the immediate fallback that
 		// other tests cover.
 		fallbackDelay: 10 * time.Millisecond,
@@ -708,5 +714,60 @@ func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
 	defer mu.Unlock()
 	if len(attempts) != 2 || !slices.Contains(attempts, "192.0.2.70") || !slices.Contains(attempts, "2001:db8::70") {
 		t.Fatalf("attempts = %v, want one IPv4 and one IPv6 attempt", attempts)
+	}
+}
+
+// The egress check runs after the lookup and may have to probe the routes,
+// which has no deadline. It must get the dial's context, and when it gives up
+// because the context ended, the dial ends with it instead of dialing on.
+func TestSystemDialer_EgressCheckEndsWithDialDeadline(t *testing.T) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	var dialed atomic.Bool
+	gotDeadline := make(chan time.Time, 1)
+	d := &systemDialer{
+		inner: &stubSystemDialer{
+			dial: func(context.Context, xnet.Address, xnet.Destination, *internet.SocketConfig) (xnet.Conn, error) {
+				dialed.Store(true)
+				return nil, errors.New("dialed after the egress check gave up")
+			},
+		},
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}, nil
+		},
+		detectEgress: func(ctx context.Context) (kernel.EgressProfile, error) {
+			deadline, _ := ctx.Deadline()
+			gotDeadline <- deadline
+			select {
+			case <-ctx.Done():
+				return kernel.EgressProfile{}, ctx.Err()
+			case <-stop:
+				return kernel.EgressProfile{HasIPv4: true}, nil
+			}
+		},
+		fallbackDelay: 10 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	callerDeadline, _ := ctx.Deadline()
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.Dial(ctx, nil, xnet.TCPDestination(xnet.DomainAddress("egress.example"), 443), nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Errorf("Dial err = %v, want %v", err, context.DeadlineExceeded)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dial waited for the egress check past its deadline")
+	}
+	if deadline := <-gotDeadline; deadline.IsZero() || deadline.After(callerDeadline) {
+		t.Errorf("egress check deadline = %v, want one no later than the caller's %v", deadline, callerDeadline)
+	}
+	if dialed.Load() {
+		t.Error("Dial went on to dial after the egress check gave up")
 	}
 }
