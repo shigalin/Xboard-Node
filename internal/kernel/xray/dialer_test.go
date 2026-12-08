@@ -155,13 +155,14 @@ func TestSystemDialer_PureIPv6PrefersIPv6(t *testing.T) {
 	v4 := netip.MustParseAddr("192.0.2.40")
 	v6 := netip.MustParseAddr("2001:db8::40")
 
-	var first string
+	var mu sync.Mutex
+	var attempted []string
 	d := &systemDialer{
 		inner: &stubSystemDialer{
 			dial: func(_ context.Context, _ xnet.Address, dest xnet.Destination, _ *internet.SocketConfig) (xnet.Conn, error) {
-				if first == "" {
-					first = dest.Address.IP().String()
-				}
+				mu.Lock()
+				attempted = append(attempted, dest.Address.IP().String())
+				mu.Unlock()
 				c1, c2 := net.Pipe()
 				_ = c2.Close()
 				return c1, nil
@@ -170,8 +171,10 @@ func TestSystemDialer_PureIPv6PrefersIPv6(t *testing.T) {
 		lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{v4, v6}, nil
 		},
-		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: false, HasIPv6: true} },
-		fallbackDelay: 150 * time.Millisecond,
+		detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: false, HasIPv6: true} },
+		// The IPv4 lane starts only if the IPv6 lane fails, so a slow
+		// scheduler cannot start it before the IPv6 lane dials.
+		fallbackDelay: time.Hour,
 	}
 
 	conn, err := d.Dial(context.Background(), nil, xnet.TCPDestination(xnet.DomainAddress("v6only-host.example"), 443), nil)
@@ -179,8 +182,10 @@ func TestSystemDialer_PureIPv6PrefersIPv6(t *testing.T) {
 		t.Fatalf("Dial failed: %v", err)
 	}
 	_ = conn.Close()
-	if first != "2001:db8::40" {
-		t.Fatalf("pure IPv6 host dialed %q first, want 2001:db8::40", first)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempted) != 1 || attempted[0] != "2001:db8::40" {
+		t.Fatalf("pure IPv6 host dialed %v, want only 2001:db8::40", attempted)
 	}
 }
 
