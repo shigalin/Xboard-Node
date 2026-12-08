@@ -465,16 +465,38 @@ var warnedAutoDetectIgnored sync.Map
 // which nodes up to v1.15 ran, bound to default_interface. Dropping
 // auto_detect_interface keeps the egress those nodes already use.
 func keepDefaultInterface(route M) {
-	name, _ := route["default_interface"].(string)
-	auto, _ := route["auto_detect_interface"].(bool)
+	nameValue, _ := routeOption(route, "default_interface")
+	autoValue, autoKeys := routeOption(route, "auto_detect_interface")
+	name, _ := nameValue.(string)
+	auto, _ := autoValue.(bool)
 	if name == "" || !auto {
 		return
 	}
-	delete(route, "auto_detect_interface")
+	for _, key := range autoKeys {
+		delete(route, key)
+	}
 	if _, warned := warnedAutoDetectIgnored.LoadOrStore(name, struct{}{}); !warned {
 		nlog.Core().Warn("sing-box: route.auto_detect_interface is ignored because route.default_interface is set; outbound connections stay on that interface. Remove one of them to silence this warning",
 			"default_interface", name)
 	}
+}
+
+// routeOption returns the value sing-box reads for an option of route, and
+// every key that spells it. The sing-box decoder matches keys without regard
+// to case and keeps the last match; json.Marshal writes map keys in sorted
+// order, so the last of the sorted keys wins.
+func routeOption(route M, option string) (any, []string) {
+	var keys []string
+	for key := range route {
+		if strings.EqualFold(key, option) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.Sort(keys)
+	return route[keys[len(keys)-1]], keys
 }
 
 // buildInbounds returns the inbounds of the panel node. Snell behind ShadowTLS

@@ -369,6 +369,11 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 		// Control: the same check sees auto_detect_interface when it applies.
 		{"auto only", map[string]any{"auto_detect_interface": true}, true, ""},
 		{"default only", map[string]any{"default_interface": name}, false, name},
+		// sing-box matches option keys without regard to case.
+		{"upper case", map[string]any{"DEFAULT_INTERFACE": name, "AUTO_DETECT_INTERFACE": true}, false, name},
+		{"upper auto only", map[string]any{"AUTO_DETECT_INTERFACE": true}, true, ""},
+		// Of keys that differ only in case, the last in sorted order applies.
+		{"duplicate keys", map[string]any{"default_interface": name, "AUTO_DETECT_INTERFACE": false, "auto_detect_interface": true}, false, name},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
