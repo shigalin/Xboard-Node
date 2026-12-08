@@ -16,6 +16,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	singLog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/service"
+	"github.com/sagernet/sing/service/pause"
 )
 
 func freePort(t *testing.T) int {
@@ -395,5 +396,36 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 				t.Errorf("BindInterface = %q, want %q", got, tc.wantBindTo)
 			}
 		})
+	}
+}
+
+// A default_interface that does not exist yet (wg0 before wg-quick runs, say)
+// fails only the connections bound to it. It must not pause the network,
+// which would take down WireGuard endpoints and URLTest probes.
+func TestMissingDefaultInterfaceKeepsNetworkAwake(t *testing.T) {
+	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
+	s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+		CustomConfigData: map[string]any{"route": map[string]any{
+			"default_interface": "xbn-missing0", "auto_detect_interface": true,
+		}}})
+	defer s.Stop()
+	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
+	if err := s.Start(spec, users, kernel.TLSCert{}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	nm := service.FromContext[adapter.NetworkManager](s.ctx)
+	pm := service.FromContext[pause.Manager](s.ctx)
+	s.mu.Unlock()
+	if pm == nil {
+		t.Fatal("no pause manager in the box context")
+	}
+	// Control: the node kept default_interface, so sing-box binds to it.
+	if nm.AutoDetectInterface() || nm.DefaultOptions().BindInterface != "xbn-missing0" {
+		t.Fatalf("auto_detect_interface=%v default_interface=%q, want false and xbn-missing0",
+			nm.AutoDetectInterface(), nm.DefaultOptions().BindInterface)
+	}
+	if pm.IsNetworkPaused() {
+		t.Error("the network is paused while only default_interface is missing")
 	}
 }
