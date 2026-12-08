@@ -35,29 +35,44 @@ func (p EgressProfile) PreferIPv6() bool {
 	return !p.HasIPv4 && p.HasIPv6
 }
 
-// DetectEgress inspects the local routing table without transmitting packets.
-// Tests may replace this variable to simulate different host topologies.
-var DetectEgress = detectEgressCached
+// DetectEgress returns a fresh profile, waiting for the probe if it must. It
+// is for building a sing-box config, which keeps the profile until the next
+// rebuild. Tests may replace this variable to simulate host topologies.
+var DetectEgress = defaultEgress.wait
 
-// The cache keeps these together:
-//   - At most one probe runs. Every caller that needs a result joins it, so a
-//     run of dials that time out does not leave probes behind.
+// EgressForDial returns the profile a dial orders address families by. It
+// never waits: a probe has no deadline, and one slow probe must not hold up
+// dials. It returns the stored value, stale or not, and before any probe has
+// stored one, the zero profile, which tries IPv4 first. The profile only
+// orders the families; both are still dialed, and on a host without an IPv4
+// route the IPv4 attempts fail at once and the IPv6 lane starts.
+func EgressForDial() EgressProfile {
+	return defaultEgress.now()
+}
+
+var defaultEgress = &egressCache{probe: probeRoutes, ttl: egressCacheTTL}
+
+// egressCache keeps these together:
+//   - At most one probe runs. Every caller that misses starts it or shares it,
+//     so callers that keep missing do not leave probes behind.
 //   - Only that probe stores, so stored results follow the order the routes
 //     were sampled.
-//   - A dial never waits past its own deadline (DetectEgressContext). It takes
-//     the stored value while a refresh runs.
-//   - DetectEgress waits for the probe instead, so a sing-box config is never
-//     built on a zero or expired profile.
+//   - Dials never wait for the probe (now).
+//   - Config builds wait for it (wait), so a sing-box config is never built on
+//     a zero or expired profile.
 //   - A fresh value is returned under the lock alone.
-var (
-	egressCacheMu     sync.Mutex
-	egressCacheVal    EgressProfile
-	egressCacheExpiry time.Time
-	// egressCacheStored is set once a probe has stored egressCacheVal.
-	egressCacheStored bool
-	// egressProbe is the probe that runs, or nil.
-	egressProbe *egressProbeRun
-)
+type egressCache struct {
+	probe func() EgressProfile
+	ttl   time.Duration
+
+	mu     sync.Mutex
+	val    EgressProfile
+	expiry time.Time
+	// stored is set once a probe has stored val.
+	stored bool
+	// running is the probe that runs, or nil.
+	running *egressProbeRun
+}
 
 // egressProbeRun is one probe. Its result is set before done is closed.
 type egressProbeRun struct {
@@ -65,43 +80,46 @@ type egressProbeRun struct {
 	result EgressProfile
 }
 
-// egressLookup returns the cached value when it can answer now: fresh, or
-// stored and staleOK. Otherwise it returns the running probe, starting one if
-// none runs. An expired value starts a refresh in either case.
-func egressLookup(staleOK bool) (EgressProfile, bool, *egressProbeRun) {
-	egressCacheMu.Lock()
-	defer egressCacheMu.Unlock()
-	if time.Now().Before(egressCacheExpiry) {
-		return egressCacheVal, true, nil
+// lookup returns the cached value when it can answer now: fresh, or stored
+// and staleOK. Otherwise it returns the running probe. An expired value starts
+// a probe if none runs, whatever the caller then does.
+func (c *egressCache) lookup(staleOK bool) (EgressProfile, bool, *egressProbeRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Now().Before(c.expiry) {
+		return c.val, true, nil
 	}
-	run := egressProbe
+	run := c.running
 	if run == nil {
 		run = &egressProbeRun{done: make(chan struct{})}
-		egressProbe = run
-		go run.probe()
+		c.running = run
+		go c.run(run)
 	}
-	if staleOK && egressCacheStored {
-		return egressCacheVal, true, nil
+	if staleOK && c.stored {
+		return c.val, true, nil
 	}
 	return EgressProfile{}, false, run
 }
 
-func (run *egressProbeRun) probe() {
-	p := probeEgress()
-	egressCacheMu.Lock()
-	egressCacheVal = p
-	egressCacheStored = true
-	egressCacheExpiry = time.Now().Add(egressCacheTTL)
-	egressProbe = nil
-	egressCacheMu.Unlock()
+func (c *egressCache) run(run *egressProbeRun) {
+	p := c.probe()
+	c.mu.Lock()
+	c.val = p
+	c.stored = true
+	c.expiry = time.Now().Add(c.ttl)
+	c.running = nil
+	c.mu.Unlock()
 	run.result = p
 	close(run.done)
 }
 
-// detectEgressCached waits for a fresh profile. Building a sing-box config is
-// not a dial, and the config keeps the profile until the next rebuild.
-func detectEgressCached() EgressProfile {
-	p, ok, run := egressLookup(false)
+func (c *egressCache) now() EgressProfile {
+	p, _, _ := c.lookup(true)
+	return p
+}
+
+func (c *egressCache) wait() EgressProfile {
+	p, ok, run := c.lookup(false)
 	if ok {
 		return p
 	}
@@ -109,26 +127,8 @@ func detectEgressCached() EgressProfile {
 	return run.result
 }
 
-// DetectEgressContext is the cached detection for a dial. A probe has no
-// deadline of its own, and a dial must not wait past its own: it takes the
-// stored value while a refresh runs, and before any probe has stored one, waits
-// for the running probe only until ctx ends. The probe then finishes in the
-// background and stores its result for later dials.
-func DetectEgressContext(ctx context.Context) (EgressProfile, error) {
-	p, ok, run := egressLookup(true)
-	if ok {
-		return p, nil
-	}
-	select {
-	case <-run.done:
-		return run.result, nil
-	case <-ctx.Done():
-		return EgressProfile{}, ctx.Err()
-	}
-}
-
-// probeEgress queries the routing table. Tests replace it to control timing.
-var probeEgress = func() EgressProfile {
+// probeRoutes queries the routing table.
+func probeRoutes() EgressProfile {
 	return EgressProfile{
 		HasIPv4: hasUDPRoute("udp4", ipv4RouteProbeAddr),
 		HasIPv6: hasUDPRoute("udp6", ipv6RouteProbeAddr),

@@ -24,8 +24,13 @@ import (
 type M = map[string]interface{}
 
 func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
+	return buildConfigWith(kcfg, nc, users, tc, kernel.DetectEgress)
+}
+
+// buildConfigWith builds the config. It calls egress only for the generated
+// DNS section, which a dns section in the custom config replaces.
+func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert, egress func() kernel.EgressProfile) M {
 	nc = kernel.WithRealityTarget(nc, kcfg.RealityTargets)
-	egress := kernel.DetectEgress()
 	var outbounds []M
 	tags := make(map[string]bool)
 
@@ -52,21 +57,10 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 		outbounds = append(outbounds, M{"type": "block", "tag": "block"})
 	}
 
-	dnsStrategy := "prefer_ipv4"
-	if egress.PreferIPv6() {
-		dnsStrategy = "prefer_ipv6"
-	}
-
 	cfg := M{
 		"log": M{
 			"level":     kcfg.LogLevel,
 			"timestamp": true,
-		},
-		"dns": M{
-			"servers": []M{
-				{"type": "local", "tag": "local"},
-			},
-			"strategy": dnsStrategy,
 		},
 		"outbounds": outbounds,
 	}
@@ -91,6 +85,18 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 	}
 
 	mergeCustomSingbox(cfg, kcfg)
+	if _, custom := cfg["dns"]; !custom {
+		dnsStrategy := "prefer_ipv4"
+		if egress().PreferIPv6() {
+			dnsStrategy = "prefer_ipv6"
+		}
+		cfg["dns"] = M{
+			"servers": []M{
+				{"type": "local", "tag": "local"},
+			},
+			"strategy": dnsStrategy,
+		}
+	}
 	return cfg
 }
 

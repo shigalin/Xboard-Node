@@ -47,6 +47,10 @@ type SingBox struct {
 	users      []model.UserSpec
 	nodeConfig *model.NodeSpec
 	tls        kernel.TLSCert
+	// egress is the profile the running config was built with. User updates
+	// rebuild the config with it instead of probing the routes again: the
+	// generated DNS section is not swapped in place, so they need no new one.
+	egress kernel.EgressProfile
 	// sharedKey identifies everything in the running config except the
 	// inbounds and the route rules: outbounds, dns and the rest. Reload can
 	// swap inbounds and rules in place; any other change needs a restart.
@@ -153,7 +157,8 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	oldCtx := s.ctx
 	oldTracker := s.connTracker
 
-	instance, keys, err := s.buildBox(ctx, nodeConfig, users, tls)
+	detect := &egressRecorder{}
+	instance, keys, err := s.buildBox(ctx, nodeConfig, users, tls, detect.get)
 	if err != nil {
 		cancel()
 		return err
@@ -190,6 +195,9 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	s.nodeConfig = nodeConfig
 	s.tls = tls
 	s.connTracker = tracker
+	if detect.detected {
+		s.egress = detect.profile
+	}
 	s.sharedKey, s.routeKey, s.exclusive = keys.shared, keys.route, keys.exclusive
 	s.released = false
 	s.devices.UpdateUsers(users)
@@ -201,8 +209,8 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	return nil
 }
 
-func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) (*box.Box, configKeys, error) {
-	cfgMap := buildConfig(s.cfg, spec, users, tls)
+func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert, egress func() kernel.EgressProfile) (*box.Box, configKeys, error) {
+	cfgMap := buildConfigWith(s.cfg, spec, users, tls, egress)
 	data, err := json.Marshal(cfgMap)
 	if err != nil {
 		return nil, configKeys{}, fmt.Errorf("marshal config: %w", err)
@@ -411,7 +419,7 @@ func (s *SingBox) SetCustomConfig(data map[string]any) {
 func (s *SingBox) CheckConfig(spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	instance, _, err := s.buildBox(boxContext(ctx), spec, users, tls)
+	instance, _, err := s.buildBox(boxContext(ctx), spec, users, tls, kernel.DetectEgress)
 	if err != nil {
 		return err
 	}
@@ -433,7 +441,7 @@ func (s *SingBox) CanReplaceInPlace(spec *model.NodeSpec) bool {
 	}
 	// The candidate may add a controller, cache lock or other exclusive
 	// resource even when the running box has none.
-	if keysOf(buildConfig(s.cfg, spec, s.users, s.tls)).exclusive {
+	if keysOf(buildConfigWith(s.cfg, spec, s.users, s.tls, s.runningEgress)).exclusive {
 		return false
 	}
 	// Generated sing-box inbounds bind the wildcard address.
@@ -482,8 +490,8 @@ func releaseInboundListeners(ctx context.Context) []*trackedSnellInbound {
 
 // parseOptionsLocked builds and parses the config for spec in the running
 // box's context. Requires s.mu.
-func (s *SingBox) parseOptionsLocked(spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) (M, option.Options, error) {
-	cfgMap := buildConfig(s.cfg, spec, users, tls)
+func (s *SingBox) parseOptionsLocked(spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert, egress func() kernel.EgressProfile) (M, option.Options, error) {
+	cfgMap := buildConfigWith(s.cfg, spec, users, tls, egress)
 	data, err := json.Marshal(cfgMap)
 	if err != nil {
 		return nil, option.Options{}, fmt.Errorf("marshal config: %w", err)
@@ -723,11 +731,12 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	}
 
 	kernel.LogRealityTarget(nodeConfig, s.cfg.RealityTargets)
-	cfgMap, opts, err := s.parseOptionsLocked(nodeConfig, users, tls)
+	detect := &egressRecorder{}
+	cfgMap, opts, err := s.parseOptionsLocked(nodeConfig, users, tls, detect.get)
 	if err != nil {
 		return err
 	}
-	prevMap, prevOpts, err := s.parseOptionsLocked(s.nodeConfig, s.users, s.tls)
+	prevMap, prevOpts, err := s.parseOptionsLocked(s.nodeConfig, s.users, s.tls, s.runningEgress)
 	if err != nil {
 		return err
 	}
@@ -741,7 +750,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	// Validate the complete config before touching the running box, so a
 	// rejected candidate leaves the running listeners exactly as they were.
 	checkCtx, checkCancel := context.WithCancel(context.Background())
-	check, _, err := s.buildBox(boxContext(checkCtx), nodeConfig, users, tls)
+	check, _, err := s.buildBox(boxContext(checkCtx), nodeConfig, users, tls, detect.get)
 	if err != nil {
 		checkCancel()
 		return err
@@ -785,6 +794,9 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	}
 
 	nlog.Core().Debug("sing-box reloaded", "users", len(users))
+	if detect.detected {
+		s.egress = detect.profile
+	}
 	s.devices.UpdateUsers(users)
 	s.users = users
 	s.nodeConfig = nodeConfig
@@ -970,11 +982,11 @@ func (s *SingBox) updateUsersLocked(users []model.UserSpec) (added, removed int,
 // reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.
 // Must be called with s.mu held.
 func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
-	cfgMap, opts, err := s.parseOptionsLocked(s.nodeConfig, users, s.tls)
+	cfgMap, opts, err := s.parseOptionsLocked(s.nodeConfig, users, s.tls, s.runningEgress)
 	if err != nil {
 		return err
 	}
-	prevMap, prevOpts, err := s.parseOptionsLocked(s.nodeConfig, s.users, s.tls)
+	prevMap, prevOpts, err := s.parseOptionsLocked(s.nodeConfig, s.users, s.tls, s.runningEgress)
 	if err != nil {
 		return err
 	}
@@ -1046,4 +1058,22 @@ func buildUserMap(users []model.UserSpec) map[string]int {
 		m[u.UUID] = u.ID
 	}
 	return m
+}
+
+// runningEgress returns the profile of the running config. Requires s.mu.
+func (s *SingBox) runningEgress() kernel.EgressProfile { return s.egress }
+
+// egressRecorder probes the routes the first time a config build needs the
+// profile, and returns the same profile to later builds of that change.
+type egressRecorder struct {
+	profile  kernel.EgressProfile
+	detected bool
+}
+
+func (r *egressRecorder) get() kernel.EgressProfile {
+	if !r.detected {
+		r.profile = kernel.DetectEgress()
+		r.detected = true
+	}
+	return r.profile
 }

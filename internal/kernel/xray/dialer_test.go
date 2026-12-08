@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,8 +37,8 @@ func (s *stubSystemDialer) Dial(ctx context.Context, src xnet.Address, dest xnet
 func (s *stubSystemDialer) DestIpAddress() xnet.IP { return nil }
 
 // fixedEgress reports profile without probing.
-func fixedEgress(profile kernel.EgressProfile) func(context.Context) (kernel.EgressProfile, error) {
-	return func(context.Context) (kernel.EgressProfile, error) { return profile, nil }
+func fixedEgress(profile kernel.EgressProfile) func() kernel.EgressProfile {
+	return func() kernel.EgressProfile { return profile }
 }
 
 func TestSystemDialer_FallsBackToOtherAddressFamilyOnFailure(t *testing.T) {
@@ -717,62 +716,26 @@ func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
 	}
 }
 
-// The egress check runs after the lookup and may have to probe the routes,
-// which has no deadline. It must get the dial's context, and when it gives up
-// because the context ended, the dial ends with it instead of dialing on.
-func TestSystemDialer_EgressCheckEndsWithDialDeadline(t *testing.T) {
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	var dialed atomic.Bool
-	gotDeadline := make(chan time.Time, 1)
-	d := &systemDialer{
-		inner: &stubSystemDialer{
-			dial: func(context.Context, xnet.Address, xnet.Destination, *internet.SocketConfig) (xnet.Conn, error) {
-				dialed.Store(true)
-				return nil, errors.New("dialed after the egress check gave up")
-			},
-		},
-		lookup: func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}, nil
-		},
-		detectEgress: func(ctx context.Context) (kernel.EgressProfile, error) {
-			deadline, _ := ctx.Deadline()
-			gotDeadline <- deadline
-			select {
-			case <-ctx.Done():
-				return kernel.EgressProfile{}, ctx.Err()
-			case <-stop:
-				return kernel.EgressProfile{HasIPv4: true}, nil
-			}
-		},
-		fallbackDelay: 10 * time.Millisecond,
+// Dials order families by kernel.EgressForDial, which never waits. They must
+// not call kernel.DetectEgress, which waits for the probe to build configs.
+func TestDefaultSystemDialerDoesNotWaitForEgressProbe(t *testing.T) {
+	orig := kernel.DetectEgress
+	release := make(chan struct{})
+	t.Cleanup(func() { kernel.DetectEgress = orig })
+	t.Cleanup(func() { close(release) })
+	kernel.DetectEgress = func() kernel.EgressProfile {
+		<-release
+		return kernel.EgressProfile{}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	callerDeadline, _ := ctx.Deadline()
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		_, err := d.Dial(ctx, nil, xnet.TCPDestination(xnet.DomainAddress("egress.example"), 443), nil)
-		done <- err
+		defaultSystemDialer.detectEgress()
+		close(done)
 	}()
 	select {
-	case err := <-done:
-		if err != context.DeadlineExceeded {
-			t.Errorf("Dial err = %v, want %v", err, context.DeadlineExceeded)
-		}
+	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("Dial waited for the egress check past its deadline")
-	}
-	select {
-	case deadline := <-gotDeadline:
-		if deadline.IsZero() || deadline.After(callerDeadline) {
-			t.Errorf("egress check deadline = %v, want one no later than the caller's %v", deadline, callerDeadline)
-		}
-	default:
-		t.Error("Dial returned without running the egress check")
-	}
-	if dialed.Load() {
-		t.Error("Dial went on to dial after the egress check gave up")
+		t.Fatal("the default dialer waited for the egress probe")
 	}
 }
