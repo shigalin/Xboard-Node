@@ -121,7 +121,10 @@ func TestSystemDialer_BrokenIPv6DoesNotStallDualStack(t *testing.T) {
 func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 	v4 := netip.MustParseAddr("192.0.2.30")
 	v6 := netip.MustParseAddr("2001:db8::30")
+	const fallbackDelay = 40 * time.Millisecond
 
+	var start time.Time
+	v6Started := make(chan time.Duration, 1)
 	d := &systemDialer{
 		inner: &stubSystemDialer{
 			dial: func(ctx context.Context, _ xnet.Address, dest xnet.Destination, _ *internet.SocketConfig) (xnet.Conn, error) {
@@ -129,6 +132,7 @@ func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
+				v6Started <- time.Since(start)
 				c1, c2 := net.Pipe()
 				_ = c2.Close()
 				return c1, nil
@@ -138,10 +142,10 @@ func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 			return []netip.Addr{v4, v6}, nil
 		},
 		detectEgress:  func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
-		fallbackDelay: 40 * time.Millisecond,
+		fallbackDelay: fallbackDelay,
 	}
 
-	start := time.Now()
+	start = time.Now()
 	conn, err := d.Dial(context.Background(), nil, xnet.TCPDestination(xnet.DomainAddress("stalled.example"), 443), nil)
 	if err != nil {
 		t.Fatalf("expected IPv6 fallback after IPv4 stall, got %v", err)
@@ -149,6 +153,11 @@ func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 	_ = conn.Close()
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("fallback took too long: %v", elapsed)
+	}
+	// Timers never fire early, so the IPv6 lane cannot start sooner unless
+	// the dialer starts it before the delay.
+	if started := <-v6Started; started < fallbackDelay {
+		t.Fatalf("IPv6 lane started after %v, before the %v fallback delay", started, fallbackDelay)
 	}
 }
 
