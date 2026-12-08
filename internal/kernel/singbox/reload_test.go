@@ -365,16 +365,23 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 		route      map[string]any
 		wantAuto   bool
 		wantBindTo string
+		wantErr    bool
 	}{
-		{"both", map[string]any{"default_interface": name, "auto_detect_interface": true}, false, name},
+		{label: "both", route: map[string]any{"default_interface": name, "auto_detect_interface": true}, wantBindTo: name},
 		// Control: the same check sees auto_detect_interface when it applies.
-		{"auto only", map[string]any{"auto_detect_interface": true}, true, ""},
-		{"default only", map[string]any{"default_interface": name}, false, name},
-		// sing-box matches option keys without regard to case.
-		{"upper case", map[string]any{"DEFAULT_INTERFACE": name, "AUTO_DETECT_INTERFACE": true}, false, name},
-		{"upper auto only", map[string]any{"AUTO_DETECT_INTERFACE": true}, true, ""},
-		// Of keys that differ only in case, the last in sorted order applies.
-		{"duplicate keys", map[string]any{"default_interface": name, "AUTO_DETECT_INTERFACE": false, "auto_detect_interface": true}, false, name},
+		{label: "auto only", route: map[string]any{"auto_detect_interface": true}, wantAuto: true},
+		{label: "default only", route: map[string]any{"default_interface": name}, wantBindTo: name},
+		// The checks below follow the sing-box decoder: it matches keys
+		// without regard to case, the last match wins, and null leaves a
+		// value unchanged.
+		{label: "upper case", route: map[string]any{"DEFAULT_INTERFACE": name, "AUTO_DETECT_INTERFACE": true}, wantBindTo: name},
+		{label: "upper auto only", route: map[string]any{"AUTO_DETECT_INTERFACE": true}, wantAuto: true},
+		{label: "duplicate keys", route: map[string]any{"default_interface": name, "AUTO_DETECT_INTERFACE": false, "auto_detect_interface": true}, wantBindTo: name},
+		{label: "null auto", route: map[string]any{"default_interface": name, "AUTO_DETECT_INTERFACE": true, "auto_detect_interface": nil}, wantBindTo: name},
+		{label: "null name", route: map[string]any{"DEFAULT_INTERFACE": name, "default_interface": nil, "auto_detect_interface": true}, wantBindTo: name},
+		// A value of the wrong type is rejected, as before the node kept
+		// default_interface.
+		{label: "wrong type", route: map[string]any{"default_interface": name, "AUTO_DETECT_INTERFACE": "yes", "auto_detect_interface": true}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -383,7 +390,14 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 				CustomConfigData: map[string]any{"route": tc.route}})
 			defer s.Stop()
 			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
-			if err := s.Start(spec, users, kernel.TLSCert{}); err != nil {
+			err := s.Start(spec, users, kernel.TLSCert{})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("the config was accepted, want a decode error")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			s.mu.Lock()

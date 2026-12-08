@@ -17,6 +17,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 	"github.com/go-viper/mapstructure/v2"
+	"github.com/sagernet/sing-box/option"
 )
 
 // M is a shorthand for building JSON-like maps
@@ -452,7 +453,6 @@ func mergeCustomSingboxRoute(cfg M, customRoute map[string]any) {
 		}
 		route[k] = v
 	}
-	keepDefaultInterface(route)
 }
 
 // warnedAutoDetectIgnored holds the default_interface names already warned
@@ -462,41 +462,21 @@ var warnedAutoDetectIgnored sync.Map
 // keepDefaultInterface keeps outbound connections on default_interface when
 // auto_detect_interface is also set. sing-box 1.14.7 (upstream 3f5816f6e) lets
 // auto_detect_interface win and ignores default_interface; releases before it,
-// which nodes up to v1.15 ran, bound to default_interface. Dropping
+// which nodes up to v1.15 ran, bound to default_interface. Clearing
 // auto_detect_interface keeps the egress those nodes already use.
-func keepDefaultInterface(route M) {
-	nameValue, _ := routeOption(route, "default_interface")
-	autoValue, autoKeys := routeOption(route, "auto_detect_interface")
-	name, _ := nameValue.(string)
-	auto, _ := autoValue.(bool)
-	if name == "" || !auto {
+//
+// It reads the decoded options, so keys are matched exactly as sing-box
+// matches them (case, duplicates, null and wrong types included).
+func keepDefaultInterface(opts *option.Options) {
+	route := opts.Route
+	if route == nil || route.DefaultInterface == "" || !route.AutoDetectInterface {
 		return
 	}
-	for _, key := range autoKeys {
-		delete(route, key)
-	}
-	if _, warned := warnedAutoDetectIgnored.LoadOrStore(name, struct{}{}); !warned {
+	route.AutoDetectInterface = false
+	if _, warned := warnedAutoDetectIgnored.LoadOrStore(route.DefaultInterface, struct{}{}); !warned {
 		nlog.Core().Warn("sing-box: route.auto_detect_interface is ignored because route.default_interface is set; outbound connections stay on that interface. Remove one of them to silence this warning",
-			"default_interface", name)
+			"default_interface", route.DefaultInterface)
 	}
-}
-
-// routeOption returns the value sing-box reads for an option of route, and
-// every key that spells it. The sing-box decoder matches keys without regard
-// to case and keeps the last match; json.Marshal writes map keys in sorted
-// order, so the last of the sorted keys wins.
-func routeOption(route M, option string) (any, []string) {
-	var keys []string
-	for key := range route {
-		if strings.EqualFold(key, option) {
-			keys = append(keys, key)
-		}
-	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	slices.Sort(keys)
-	return route[keys[len(keys)-1]], keys
 }
 
 // buildInbounds returns the inbounds of the panel node. Snell behind ShadowTLS

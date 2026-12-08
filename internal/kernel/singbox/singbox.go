@@ -212,6 +212,7 @@ func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []mo
 	if err != nil {
 		return nil, configKeys{}, fmt.Errorf("parse sing-box options: %w", err)
 	}
+	keepDefaultInterface(&opts)
 	instance, err := box.New(box.Options{Context: ctx, Options: opts})
 	if err != nil {
 		return nil, configKeys{}, fmt.Errorf("create sing-box instance: %w", err)
@@ -491,6 +492,7 @@ func (s *SingBox) parseOptionsLocked(spec *model.NodeSpec, users []model.UserSpe
 	if err != nil {
 		return nil, option.Options{}, fmt.Errorf("parse options: %w", err)
 	}
+	keepDefaultInterface(&opts)
 	return cfgMap, opts, nil
 }
 
