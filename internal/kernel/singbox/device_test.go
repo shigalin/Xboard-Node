@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -377,15 +378,8 @@ func TestSourceIsTheNodesPortAndTheClient(t *testing.T) {
 // Sessions from before and after a reload that moves the listener are looked
 // up under the port they arrived on while the earlier ones drain.
 func TestReloadedPortKeepsBothSources(t *testing.T) {
-	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
 	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
-	s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
-	defer s.Stop()
-	s.SetDeviceLimitFunc(func(string) (int, bool) { return 5, true })
-	if err := s.Start(spec, users, kernel.TLSCert{}); err != nil {
-		t.Fatal(err)
-	}
-	open := func() {
+	open := func(s *SingBox) {
 		metadata := testInboundContext(users[0].UUID, "192.0.2.1")
 		metadata.InboundType = "anytls" // does not pass on the port
 		metadata.Source.Port = 5000
@@ -393,14 +387,35 @@ func TestReloadedPortKeepsBothSources(t *testing.T) {
 		t.Cleanup(func() { peer.Close() })
 		s.connTracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
 	}
-	open()
-	moved := *spec
-	moved.ServerPort = freePort(t)
-	if err := s.Reload(&moved, users, kernel.TLSCert{}); err != nil {
-		t.Fatal(err)
+	// Both ports come from freePort, which another listener can take before
+	// sing-box binds it (see startOnFreePort). A bind failure starts over on
+	// a new instance: a failed Reload restores the previous inbound, and if
+	// that fails too, the instance is not worth reusing.
+	var s *SingBox
+	var ports []uint16
+	for attempt := 1; ; attempt++ {
+		var err error
+		s, err = startOnFreePort(t, users, func() *SingBox {
+			s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+			s.SetDeviceLimitFunc(func(string) (int, bool) { return 5, true })
+			return s
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		open(s)
+		moved := *s.nodeConfig
+		moved.ServerPort = freePort(t)
+		ports = []uint16{uint16(s.nodeConfig.ServerPort), uint16(moved.ServerPort)}
+		err = s.Reload(&moved, users, kernel.TLSCert{})
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) || attempt == 3 {
+			t.Fatal(err)
+		}
 	}
-	open()
-	ports := []uint16{uint16(spec.ServerPort), uint16(moved.ServerPort)}
+	open(s)
 	slices.Sort(ports)
 	if got := s.devices.SourcePorts(); !slices.Equal(got, ports) {
 		t.Errorf("source ports = %v, want %v", got, ports)
