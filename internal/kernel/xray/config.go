@@ -5,7 +5,10 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -501,8 +504,26 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 		nlog.Core().Warn("hysteria requires TLS certificate files; configure cert_mode (self, file, http, dns, or content)")
 	}
 
+	sockopt := M{}
 	if nc.GetProxyProtocol() {
-		ss["sockopt"] = M{"acceptProxyProtocol": true}
+		sockopt["acceptProxyProtocol"] = true
+	}
+	if runtime.GOOS == "linux" {
+		// quic-go enlarges its socket buffers itself, but not through a UDP
+		// mask (salamander, gecko), which left those listeners at
+		// net.core.rmem_default/wmem_default. 16 MiB is the rmem_max/wmem_max
+		// that Hysteria's performance guide recommends. Linux silently caps
+		// these options at rmem_max/wmem_max and reports twice the value set.
+		const bufferSize = 16 << 20
+		level := strconv.Itoa(syscall.SOL_SOCKET)
+		value := strconv.Itoa(bufferSize)
+		sockopt["customSockopt"] = []M{
+			{"network": "udp", "level": level, "opt": strconv.Itoa(syscall.SO_RCVBUF), "value": value, "type": "int"},
+			{"network": "udp", "level": level, "opt": strconv.Itoa(syscall.SO_SNDBUF), "value": value, "type": "int"},
+		}
+	}
+	if len(sockopt) > 0 {
+		ss["sockopt"] = sockopt
 	}
 
 	base["streamSettings"] = ss
