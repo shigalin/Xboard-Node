@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -450,6 +451,29 @@ func mergeCustomSingboxRoute(cfg M, customRoute map[string]any) {
 			continue
 		}
 		route[k] = v
+	}
+	keepDefaultInterface(route)
+}
+
+// warnedAutoDetectIgnored holds the default_interface names already warned
+// about. User hot updates rebuild the config, so each name is logged once.
+var warnedAutoDetectIgnored sync.Map
+
+// keepDefaultInterface keeps outbound connections on default_interface when
+// auto_detect_interface is also set. sing-box 1.14.7 (upstream 3f5816f6e) lets
+// auto_detect_interface win and ignores default_interface; releases before it,
+// which nodes up to v1.15 ran, bound to default_interface. Dropping
+// auto_detect_interface keeps the egress those nodes already use.
+func keepDefaultInterface(route M) {
+	name, _ := route["default_interface"].(string)
+	auto, _ := route["auto_detect_interface"].(bool)
+	if name == "" || !auto {
+		return
+	}
+	delete(route, "auto_detect_interface")
+	if _, warned := warnedAutoDetectIgnored.LoadOrStore(name, struct{}{}); !warned {
+		nlog.Core().Warn("sing-box: route.auto_detect_interface is ignored because route.default_interface is set; outbound connections stay on that interface. Remove one of them to silence this warning",
+			"default_interface", name)
 	}
 }
 

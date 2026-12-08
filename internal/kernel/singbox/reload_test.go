@@ -339,3 +339,56 @@ func TestReleaseRefusedForExclusiveResources(t *testing.T) {
 		t.Fatal("a box with exclusive resources cannot be replaced in place")
 	}
 }
+
+// sing-box 1.14.7 ignores default_interface when auto_detect_interface is also
+// set. The node keeps default_interface, which earlier releases used, and
+// leaves auto_detect_interface alone otherwise.
+func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
+	var name string
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 && iface.Flags&net.FlagUp != 0 {
+			name = iface.Name
+			break
+		}
+	}
+	if name == "" {
+		t.Fatal("no loopback interface to bind")
+	}
+
+	cases := []struct {
+		label      string
+		route      map[string]any
+		wantAuto   bool
+		wantBindTo string
+	}{
+		{"both", map[string]any{"default_interface": name, "auto_detect_interface": true}, false, name},
+		// Control: the same check sees auto_detect_interface when it applies.
+		{"auto only", map[string]any{"auto_detect_interface": true}, true, ""},
+		{"default only", map[string]any{"default_interface": name}, false, name},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
+			s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+				CustomConfigData: map[string]any{"route": tc.route}})
+			defer s.Stop()
+			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
+			if err := s.Start(spec, users, kernel.TLSCert{}); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			nm := service.FromContext[adapter.NetworkManager](s.ctx)
+			s.mu.Unlock()
+			if got := nm.AutoDetectInterface(); got != tc.wantAuto {
+				t.Errorf("AutoDetectInterface = %v, want %v", got, tc.wantAuto)
+			}
+			if got := nm.DefaultOptions().BindInterface; got != tc.wantBindTo {
+				t.Errorf("BindInterface = %q, want %q", got, tc.wantBindTo)
+			}
+		})
+	}
+}
