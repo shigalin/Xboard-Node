@@ -87,13 +87,42 @@ func LoadCustomConfigForKernel(path, kernelType string) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
+	// Check the keys as written, so errors name the user's spelling.
 	if err := validateCustomConfigKernel(path, decoded, kernelType); err != nil {
+		return nil, err
+	}
+	if decoded, err = NormalizeCustomConfigKeys(path, decoded); err != nil {
 		return nil, err
 	}
 	if decoded == nil {
 		decoded = map[string]any{}
 	}
 	return decoded, nil
+}
+
+// NormalizeCustomConfigKeys returns a copy of config with its top-level keys
+// in lower case. Both kernels match top-level keys without regard to case
+// (Xray decodes with encoding/json, sing-box with its own decoder), and every
+// top-level key either kernel generates is lower case, so the node merges by
+// the lower-case name. Two keys that differ only in case are an error: which
+// of them a kernel would use depends on its decoder.
+func NormalizeCustomConfigKeys(path string, config map[string]any) (map[string]any, error) {
+	if config == nil {
+		return nil, nil
+	}
+	out := make(map[string]any, len(config))
+	spelled := make(map[string]string, len(config))
+	for key, value := range config {
+		lower := strings.ToLower(key)
+		if other, dup := spelled[lower]; dup {
+			pair := []string{other, key}
+			sort.Strings(pair)
+			return nil, fmt.Errorf("kernel.custom_config %q has both %q and %q; keep one spelling", path, pair[0], pair[1])
+		}
+		spelled[lower] = key
+		out[lower] = value
+	}
+	return out, nil
 }
 
 func validateCustomConfigKernel(path string, decoded map[string]any, kernelType string) error {

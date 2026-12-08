@@ -1,6 +1,7 @@
 package singbox
 
 import (
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -88,23 +89,29 @@ func TestUserUpdatesDoNotProbeEgress(t *testing.T) {
 }
 
 // A dns section in the custom config replaces the generated one, so building
-// the config does not need the egress profile at all. CheckConfig builds the
-// config as Start and Reload do, without holding the instance lock.
+// the config does not need the egress profile at all. Top-level keys match
+// without regard to case, as sing-box's own decoder does. CheckConfig builds
+// the config as Start and Reload do, without holding the instance lock.
 func TestCustomDNSSkipsEgressProbe(t *testing.T) {
 	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
 	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
 	calls, entered := blockEgressProbe(t)
-	customDNS := map[string]any{"dns": map[string]any{
-		"servers": []any{map[string]any{"type": "udp", "tag": "resolver", "server": "127.0.0.1"}},
-	}}
-	custom := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: customDNS})
-	if err := within(t, "a build with a custom dns section", func() error {
-		return custom.CheckConfig(spec, users, kernel.TLSCert{})
-	}); err != nil {
-		t.Fatal(err)
+	for _, key := range []string{"dns", "DNS", "Dns"} {
+		dns := map[string]any{
+			"servers": []any{map[string]any{"type": "udp", "tag": "resolver", "server": "127.0.0.1"}},
+		}
+		kcfg := config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{key: dns}}
+		if err := within(t, "a build with a custom "+key+" section", func() error {
+			return New(kcfg).CheckConfig(spec, users, kernel.TLSCert{})
+		}); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if got := buildConfig(kcfg, spec, users, kernel.TLSCert{})["dns"]; !reflect.DeepEqual(got, dns) {
+			t.Errorf("%s: generated dns = %v, want the custom section", key, got)
+		}
 	}
 	if n := calls.Load(); n != 0 {
-		t.Errorf("a build with a custom dns section probed the routes %d times, want 0", n)
+		t.Errorf("builds with a custom dns section probed the routes %d times, want 0", n)
 	}
 
 	// Control: without the custom dns section, the build reaches the probe.

@@ -157,3 +157,63 @@ func TestLoadCustomConfigForKernelRejectsForeignDNSOptions(t *testing.T) {
 		})
 	}
 }
+
+// Both kernels match top-level keys without regard to case, so the node does
+// too: "Outbounds" is the outbounds section, and its tags count for routes.
+// Two spellings of one key are rejected on every path that loads the config.
+func TestCustomConfigTopLevelKeysIgnoreCase(t *testing.T) {
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "custom.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	node := &panel.NodeConfig{
+		Protocol:   "shadowsocks",
+		ServerPort: 8388,
+		CustomRouteRules: []panel.CustomRouteRule{{
+			Action: panel.RouteAction{Type: "route", Target: "wg-exit"},
+			Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
+		}},
+	}
+	for _, kernelType := range []string{"xray", "singbox"} {
+		t.Run(kernelType, func(t *testing.T) {
+			path := write(t, `{"Outbounds":[{"tag":"wg-exit","protocol":"wireguard"}],"DNS":{"servers":[]}}`)
+			loaded, err := LoadCustomConfigForKernel(path, kernelType)
+			if err != nil {
+				t.Fatalf("LoadCustomConfigForKernel: %v", err)
+			}
+			if _, ok := loaded["outbounds"]; !ok {
+				t.Errorf("loaded keys = %v, want outbounds", mapKeysOf(loaded))
+			}
+			if _, ok := loaded["dns"]; !ok {
+				t.Errorf("loaded keys = %v, want dns", mapKeysOf(loaded))
+			}
+			if _, err := NodeSpecFromPanelValidated(node, config.KernelConfig{Type: kernelType, CustomConfig: path}); err != nil {
+				t.Errorf("route to an outbound under \"Outbounds\" rejected: %v", err)
+			}
+
+			conflict := write(t, `{"dns":{"servers":[]},"DNS":{"servers":[]}}`)
+			if _, err := LoadCustomConfigForKernel(conflict, kernelType); err == nil || !strings.Contains(err.Error(), `"DNS"`) || !strings.Contains(err.Error(), `"dns"`) {
+				t.Errorf("LoadCustomConfigForKernel with two spellings = %v, want an error naming both", err)
+			}
+			if _, err := NodeSpecFromPanelValidated(node, config.KernelConfig{Type: kernelType, CustomConfig: conflict}); err == nil || !strings.Contains(err.Error(), "keep one spelling") {
+				t.Errorf("validation of a file with two spellings = %v, want an error", err)
+			}
+			snapshot := map[string]any{"outbounds": []any{map[string]any{"tag": "wg-exit"}}, "Outbounds": []any{}}
+			if _, err := NodeSpecFromPanelValidated(node, config.KernelConfig{Type: kernelType, CustomConfigData: snapshot}); err == nil || !strings.Contains(err.Error(), "keep one spelling") {
+				t.Errorf("validation of a snapshot with two spellings = %v, want an error", err)
+			}
+		})
+	}
+}
+
+func mapKeysOf(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}

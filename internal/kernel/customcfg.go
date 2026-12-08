@@ -7,21 +7,28 @@ import (
 	"strings"
 
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
 	"gopkg.in/yaml.v3"
 )
 
 // ResolveCustomConfig returns the custom config a kernel should merge: the
 // snapshot the service loaded into kcfg when present, otherwise the file at
-// kcfg.CustomConfig. A nil result means there is nothing to merge.
+// kcfg.CustomConfig. Its top-level keys are in lower case, as
+// model.NormalizeCustomConfigKeys gives them. A nil result means there is
+// nothing to merge.
 func ResolveCustomConfig(kcfg config.KernelConfig) (map[string]any, error) {
-	if kcfg.CustomConfigData != nil {
-		if len(kcfg.CustomConfigData) == 0 {
-			return nil, nil
+	custom := kcfg.CustomConfigData
+	if custom == nil {
+		var err error
+		if custom, err = LoadCustomConfig(kcfg.CustomConfig); err != nil {
+			return nil, err
 		}
-		return kcfg.CustomConfigData, nil
 	}
-	return LoadCustomConfig(kcfg.CustomConfig)
+	if len(custom) == 0 {
+		return nil, nil
+	}
+	return model.NormalizeCustomConfigKeys(kcfg.CustomConfig, custom)
 }
 
 // LoadCustomConfig reads a custom config file (JSON or YAML) and returns it

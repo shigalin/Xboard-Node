@@ -826,3 +826,59 @@ func TestBuildConfig_DefaultDirectPreservesIsolationAndDefaults(t *testing.T) {
 		t.Error("expected EnableSessionResumption=false (preserve Xray anti-fingerprinting default)")
 	}
 }
+
+// Top-level custom keys match without regard to case, as Xray's own decoder
+// does: "DNS", "Outbounds" and "Routing" merge like their lower-case names,
+// "Inbounds" stays protected, and a camelCase key Xray knows still decodes
+// after the node lowers it.
+func TestMergeCustomXray_TopLevelKeysIgnoreCase(t *testing.T) {
+	custom := map[string]any{
+		"DNS":       map[string]any{"servers": []any{"1.1.1.1"}},
+		"Outbounds": []any{map[string]any{"tag": "custom-exit", "protocol": "freedom"}},
+		"Routing":   map[string]any{"rules": []any{map[string]any{"domain": []any{"custom.example"}, "outboundTag": "custom-exit"}}},
+		"Inbounds":  []any{map[string]any{"tag": "custom-in", "port": 1, "protocol": "dokodemo-door"}},
+		"burstObservatory": map[string]any{
+			"subjectSelector": []any{"custom-exit"},
+			"pingConfig":      map[string]any{"destination": "https://example.com", "interval": "1m"},
+		},
+	}
+	kcfg := testKernelCfg
+	kcfg.CustomConfigData = custom
+	raw := buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{})
+	for key := range raw {
+		if key != strings.ToLower(key) {
+			t.Errorf("generated config has top-level key %q, want lower case only", key)
+		}
+	}
+	if !reflect.DeepEqual(raw["dns"], custom["DNS"]) {
+		t.Errorf("dns = %v, want the custom DNS section", raw["dns"])
+	}
+	rules := raw["routing"].(M)["rules"].([]M)
+	if len(rules) == 0 || rules[0]["outboundTag"] != "custom-exit" {
+		t.Errorf("routing rules = %v, want the custom rule first", rules)
+	}
+
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	var exit bool
+	for _, ob := range cfg.Outbound {
+		exit = exit || ob.Tag == "custom-exit"
+	}
+	if !exit {
+		t.Error("custom outbound under \"Outbounds\" missing from the parsed config")
+	}
+	for _, in := range cfg.Inbound {
+		if in.Tag == "custom-in" {
+			t.Error("custom inbound under \"Inbounds\" replaced the panel-managed inbounds")
+		}
+	}
+	var burst bool
+	for _, app := range cfg.App {
+		burst = burst || strings.Contains(app.Type, "burst")
+	}
+	if !burst {
+		t.Error("burstObservatory lowered to burstobservatory did not decode")
+	}
+}
