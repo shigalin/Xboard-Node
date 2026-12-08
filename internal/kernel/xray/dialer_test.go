@@ -524,11 +524,23 @@ func TestSystemDialer_CancelsLookupWhenCallerCancels(t *testing.T) {
 		_, err := d.Dial(ctx, nil, xnet.TCPDestination(xnet.DomainAddress("cancel.example"), 443), nil)
 		done <- err
 	}()
-	<-lookupStarted
+	defer cancel()
+	select {
+	case <-lookupStarted:
+	case err := <-done:
+		t.Fatalf("Dial returned %v before the DNS lookup started", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the DNS lookup to start")
+	}
 	cancel()
 
-	if err := <-done; err != context.Canceled {
-		t.Fatalf("Dial err = %v, want context.Canceled", err)
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("Dial err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Dial to return after the caller canceled")
 	}
 	select {
 	case <-lookupCanceled:
