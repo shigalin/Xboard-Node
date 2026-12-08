@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -27,7 +28,8 @@ func collectRawOutboundTagSources(outbounds []map[string]any) []outboundTagSourc
 	}
 	sources := make([]outboundTagSource, 0, len(outbounds))
 	for i, outbound := range outbounds {
-		tag, _ := outbound["tag"].(string)
+		value, _ := CustomConfigValue(outbound, "tag", false)
+		tag, _ := value.(string)
 		tag = strings.TrimSpace(tag)
 		if tag == "" {
 			continue
@@ -68,8 +70,8 @@ func decodeCustomConfig(path string) (map[string]any, error) {
 	return decoded, nil
 }
 
-// Keys specific to each kernel's native format, in lower case. Matching is
-// case-insensitive because Xray's JSON decoder is.
+// Keys specific to each kernel's native format, in lower case. They are
+// matched by CustomConfigKey, as the kernels' decoders match them.
 var (
 	singboxOnlyCustomConfigKeys = []string{"route", "experimental", "endpoints", "ntp", "certificate", "certificate_providers", "http_clients", "network_namespaces", "services"}
 	xrayOnlyCustomConfigKeys    = []string{"routing", "policy", "api", "stats", "transport", "reverse", "fakedns", "observatory", "burstobservatory", "metrics"}
@@ -100,12 +102,64 @@ func LoadCustomConfigForKernel(path, kernelType string) (map[string]any, error) 
 	return decoded, nil
 }
 
-// NormalizeCustomConfigKeys returns a copy of config with its top-level keys
-// in lower case. Both kernels match top-level keys without regard to case
-// (Xray decodes with encoding/json, sing-box with its own decoder), and every
-// top-level key either kernel generates is lower case, so the node merges by
-// the lower-case name. Two keys that differ only in case are an error: which
-// of them a kernel would use depends on its decoder.
+// CustomConfigKey returns the name a kernel's decoder reads key as. Xray
+// decodes with encoding/json and sing-box with a copy of it; both match
+// struct fields with Unicode simple case folding, so "DNS" and "dnſ" are
+// "dns", while "routİng" is not "routing". The result folds each rune the
+// same way and lowers ASCII letters, which gives the lower-case names both
+// kernels generate. One exception: sing-box decodes typed objects such as
+// outbounds in two passes and drops "type" and "tag" by exact name, so any
+// other spelling of those is an unknown field there.
+func CustomConfigKey(key string) string {
+	var b strings.Builder
+	b.Grow(len(key))
+	for _, r := range key {
+		// The smallest rune of r's fold orbit, as encoding/json's foldRune.
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				r = next
+				break
+			}
+			r = next
+		}
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// CustomConfigValue returns the value a kernel's decoder reads for field
+// name of m, and whether it reads any. Keys match by CustomConfigKey. Among
+// several spellings, the decoder applies them in the order a sorted JSON
+// encoding writes them, so the last one counts. A null clears a list, map or
+// interface field (nullClears) and leaves any other field unchanged.
+func CustomConfigValue(m map[string]any, name string, nullClears bool) (any, bool) {
+	want := CustomConfigKey(name)
+	keys := make([]string, 0, 1)
+	for key := range m {
+		if CustomConfigKey(key) == want {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var value any
+	found := false
+	for _, key := range keys {
+		if m[key] != nil || nullClears {
+			value, found = m[key], true
+		}
+	}
+	return value, found
+}
+
+// NormalizeCustomConfigKeys returns a copy of config with each top-level
+// key replaced by CustomConfigKey, so the node merges a section under the
+// name the kernel would read it as. Two top-level keys the kernel would
+// read as one are an error: the node merges by section, so it cannot keep
+// both. Inside a section the node follows the decoder instead.
 func NormalizeCustomConfigKeys(path string, config map[string]any) (map[string]any, error) {
 	if config == nil {
 		return nil, nil
@@ -113,14 +167,14 @@ func NormalizeCustomConfigKeys(path string, config map[string]any) (map[string]a
 	out := make(map[string]any, len(config))
 	spelled := make(map[string]string, len(config))
 	for key, value := range config {
-		lower := strings.ToLower(key)
-		if other, dup := spelled[lower]; dup {
+		name := CustomConfigKey(key)
+		if other, dup := spelled[name]; dup {
 			pair := []string{other, key}
 			sort.Strings(pair)
 			return nil, fmt.Errorf("kernel.custom_config %q has both %q and %q; keep one spelling", path, pair[0], pair[1])
 		}
-		spelled[lower] = key
-		out[lower] = value
+		spelled[name] = key
+		out[name] = value
 	}
 	return out, nil
 }
@@ -141,7 +195,7 @@ func validateCustomConfigKernel(path string, decoded map[string]any, kernelType 
 	}
 	present := foreignKeys(decoded, foreign, "")
 	for key, value := range decoded {
-		if strings.EqualFold(key, "dns") {
+		if CustomConfigKey(key) == "dns" {
 			dns, _ := value.(map[string]any)
 			present = append(present, foreignKeys(dns, foreignDNS, key+".")...)
 		}
@@ -157,7 +211,7 @@ func validateCustomConfigKernel(path string, decoded map[string]any, kernelType 
 func foreignKeys(config map[string]any, markers []string, prefix string) []string {
 	var present []string
 	for key := range config {
-		if slices.Contains(markers, strings.ToLower(key)) {
+		if slices.Contains(markers, CustomConfigKey(key)) {
 			present = append(present, prefix+key)
 		}
 	}
@@ -174,7 +228,8 @@ func collectCustomConfigOutboundTagSources(decoded map[string]any) []outboundTag
 	}
 	sources := make([]outboundTagSource, 0, len(items))
 	for i, item := range items {
-		tag, _ := item["tag"].(string)
+		value, _ := CustomConfigValue(item, "tag", false)
+		tag, _ := value.(string)
 		tag = strings.TrimSpace(tag)
 		if tag == "" {
 			continue

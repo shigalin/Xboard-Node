@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,7 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	applog "github.com/xtls/xray-core/app/log"
+	apppolicy "github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/router"
+	xlog "github.com/xtls/xray-core/common/log"
 	xraytls "github.com/xtls/xray-core/transport/internet/tls"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -880,5 +885,106 @@ func TestMergeCustomXray_TopLevelKeysIgnoreCase(t *testing.T) {
 	}
 	if !burst {
 		t.Error("burstObservatory lowered to burstobservatory did not decode")
+	}
+}
+
+// Custom log and policy fields the node does not set take effect under any
+// spelling of the key. The node's own log settings and the stats switches it
+// counts traffic with win, also against a custom field spelled in another
+// case that would otherwise reach them through Xray's case-folding decoder.
+func TestMergeCustomXray_LogAndPolicyKeepGeneratedFields(t *testing.T) {
+	for _, keys := range [][2]string{{"log", "policy"}, {"Log", "Policy"}} {
+		t.Run(keys[0], func(t *testing.T) {
+			kcfg := testKernelCfg
+			kcfg.CustomConfigData = map[string]any{
+				keys[0]: map[string]any{"maskAddress": "half", "dnsLog": true, "access": "/tmp/custom-access.log", "loglevel": "debug"},
+				keys[1]: map[string]any{
+					"levels": map[string]any{
+						"0": map[string]any{"handshake": 7, "statsuseruplink": false},
+						"1": map[string]any{"connIdle": 602},
+					},
+					"system": map[string]any{"statsoutbounduplink": false},
+				},
+			}
+			cfg, err := parseConfig(buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{}))
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			var logCfg *applog.Config
+			var policyCfg *apppolicy.Config
+			for _, app := range cfg.App {
+				inst, err := app.GetInstance()
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch c := inst.(type) {
+				case *applog.Config:
+					logCfg = c
+				case *apppolicy.Config:
+					policyCfg = c
+				}
+			}
+			if logCfg == nil || policyCfg == nil {
+				t.Fatalf("parsed config lacks log (%v) or policy (%v)", logCfg, policyCfg)
+			}
+			if logCfg.MaskAddress != "half" || !logCfg.EnableDnsLog {
+				t.Errorf("log = %v, want the custom maskAddress and dnsLog", logCfg)
+			}
+			if logCfg.AccessLogType != applog.LogType_Console || logCfg.ErrorLogLevel != xlog.Severity_Warning {
+				t.Errorf("log = %v, want the generated access log and level", logCfg)
+			}
+			level0, level1 := policyCfg.Level[0], policyCfg.Level[1]
+			if level0.GetTimeout().GetHandshake().GetValue() != 7 || level1.GetTimeout().GetConnectionIdle().GetValue() != 602 {
+				t.Errorf("policy levels = %v, want the custom timeouts", policyCfg.Level)
+			}
+			if !level0.GetStats().GetUserUplink() || !policyCfg.GetSystem().GetStats().GetOutboundUplink() {
+				t.Errorf("policy = %v, want the generated stats switches", policyCfg)
+			}
+		})
+	}
+}
+
+// Fields inside routing, and the tag of a custom_outbound, match without
+// regard to case, as Xray's decoder matches them: "Rules" are prepended,
+// "DomainStrategy" replaces the generated one, and a custom_outbound tagged
+// "Tag":"direct" takes the place of the default direct outbound.
+func TestMergeCustomXray_NestedKeysIgnoreCase(t *testing.T) {
+	kcfg := testKernelCfg
+	kcfg.CustomConfigData = map[string]any{"routing": map[string]any{
+		"Rules":          []any{map[string]any{"domain": []any{"nested.example"}, "outboundTag": "block"}},
+		"DomainStrategy": "IPIfNonMatch",
+	}}
+	kcfg.CustomOutbound = []map[string]any{{"Tag": "direct", "protocol": "freedom"}}
+	cfg, err := parseConfig(buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{}))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	var routing *router.Config
+	for _, app := range cfg.App {
+		inst, err := app.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, ok := inst.(*router.Config); ok {
+			routing = r
+		}
+	}
+	if routing == nil {
+		t.Fatal("parsed config has no router")
+	}
+	if routing.DomainStrategy != router.Config_IpIfNonMatch {
+		t.Errorf("domainStrategy = %v, want the custom IPIfNonMatch", routing.DomainStrategy)
+	}
+	if len(routing.Rule) < 2 || !strings.Contains(fmt.Sprint(routing.Rule[0].Domain), "nested.example") {
+		t.Errorf("rules = %v, want the custom rule first and the generated ones after", routing.Rule)
+	}
+	direct := 0
+	for _, ob := range cfg.Outbound {
+		if ob.Tag == "direct" {
+			direct++
+		}
+	}
+	if direct != 1 {
+		t.Errorf("outbounds tagged direct = %d, want 1", direct)
 	}
 }

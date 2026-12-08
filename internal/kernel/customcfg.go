@@ -31,6 +31,32 @@ func ResolveCustomConfig(kcfg config.KernelConfig) (map[string]any, error) {
 	return model.NormalizeCustomConfigKeys(kcfg.CustomConfig, custom)
 }
 
+// OverrideCustomFields copies the fields of custom into section, except
+// those whose model.CustomConfigKey is in skip. It first removes each field
+// of section that the decoder reads as one of them, so the custom value is
+// not mixed with the generated one. Several spellings of one field in
+// custom are all copied, so the kernel's decoder chooses among them as it
+// would in the custom config alone.
+func OverrideCustomFields(section, custom map[string]any, skip ...string) {
+	names := make(map[string]bool, len(custom))
+	for key := range custom {
+		names[model.CustomConfigKey(key)] = true
+	}
+	for _, name := range skip {
+		delete(names, name)
+	}
+	for key := range section {
+		if names[model.CustomConfigKey(key)] {
+			delete(section, key)
+		}
+	}
+	for key, value := range custom {
+		if names[model.CustomConfigKey(key)] {
+			section[key] = value
+		}
+	}
+}
+
 // LoadCustomConfig reads a custom config file (JSON or YAML) and returns it
 // as a generic map. Returns nil if path is empty or file does not exist.
 func LoadCustomConfig(path string) (map[string]any, error) {

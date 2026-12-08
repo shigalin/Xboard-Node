@@ -33,7 +33,8 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 
 	// Static outbounds from local config file
 	for _, co := range kcfg.CustomOutbound {
-		tag, _ := co["tag"].(string)
+		value, _ := model.CustomConfigValue(co, "tag", false)
+		tag, _ := value.(string)
 		if tag != "" {
 			tags[strings.ToLower(tag)] = true
 		}
@@ -133,8 +134,9 @@ func mergeRouteList(a, b []map[string]any) []map[string]any {
 //   - dns: custom replaces auto-generated
 //   - outbounds: custom entries appended
 //   - routing.rules: custom rules prepended (matched first)
-//   - policy, api: custom deep-merges
-//   - inbounds: NOT merged (panel-managed, authoritative)
+//   - log, policy: custom fields added; generated fields win (mergeKeep)
+//   - inbounds, stats: NOT merged (panel-managed, authoritative)
+//   - other keys (api, transport, ...): custom sets them
 func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
 	custom, err := kernel.ResolveCustomConfig(kcfg)
 	if err != nil {
@@ -164,7 +166,19 @@ func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
 		}
 	}
 
-	// other top-level keys (policy, api, transport, etc.) — custom overrides,
+	// log, policy — the node relies on its own log settings and on the
+	// policy stats switches for traffic accounting, so those win. Custom
+	// fields the node does not set, such as log.maskAddress or policy
+	// timeouts, are added.
+	for _, key := range []string{"log", "policy"} {
+		if v, ok := custom[key].(map[string]any); ok {
+			if generated, ok := cfg[key].(M); ok {
+				mergeKeep(generated, v)
+			}
+		}
+	}
+
+	// other top-level keys (api, transport, etc.) — custom overrides,
 	// but we protect auto-generated inbounds, stats, log, routing, outbounds
 	protected := map[string]bool{
 		"inbounds": true, "outbounds": true, "routing": true,
@@ -177,6 +191,29 @@ func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
 	}
 }
 
+// mergeKeep adds the fields of src that dst lacks, recursing into objects
+// both have. A field dst has keeps its value. Field names match by
+// model.CustomConfigKey, as Xray's decoder matches them, so a custom spelling
+// cannot reach a generated field by a different case.
+func mergeKeep(dst, src map[string]any) {
+	names := make(map[string]string, len(dst))
+	for key := range dst {
+		names[model.CustomConfigKey(key)] = key
+	}
+	for key, value := range src {
+		existing, ok := names[model.CustomConfigKey(key)]
+		if !ok {
+			dst[key] = value
+			continue
+		}
+		dstMap, dstIsMap := dst[existing].(map[string]any)
+		srcMap, srcIsMap := value.(map[string]any)
+		if dstIsMap && srcIsMap {
+			mergeKeep(dstMap, srcMap)
+		}
+	}
+}
+
 func mergeCustomXrayRouting(cfg M, customRouting map[string]any) {
 	routing, ok := cfg["routing"].(M)
 	if !ok {
@@ -184,20 +221,16 @@ func mergeCustomXrayRouting(cfg M, customRouting map[string]any) {
 		cfg["routing"] = routing
 	}
 
+	// Fields match by model.CustomConfigKey, as Xray's decoder matches them.
 	// rules — custom rules prepended (so they match before panel rules)
-	if v, ok := customRouting["rules"]; ok {
+	if v, ok := model.CustomConfigValue(customRouting, "rules", true); ok {
 		if existing, ok := routing["rules"].([]M); ok {
 			routing["rules"] = kernel.MergePrependList(existing, v)
 		}
 	}
 
 	// domainStrategy, balancers, etc. — custom overrides
-	for k, v := range customRouting {
-		if k == "rules" {
-			continue
-		}
-		routing[k] = v
-	}
+	kernel.OverrideCustomFields(routing, customRouting, "rules")
 }
 
 func xrayLogLevel(singboxLevel string) string {

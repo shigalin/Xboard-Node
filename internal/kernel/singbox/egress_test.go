@@ -106,7 +106,9 @@ func TestCustomDNSSkipsEgressProbe(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("%s: %v", key, err)
 		}
-		if got := buildConfig(kcfg, spec, users, kernel.TLSCert{})["dns"]; !reflect.DeepEqual(got, dns) {
+		if got := within(t, "buildConfig with a custom "+key+" section", func() any {
+			return buildConfig(kcfg, spec, users, kernel.TLSCert{})["dns"]
+		}); !reflect.DeepEqual(got, dns) {
 			t.Errorf("%s: generated dns = %v, want the custom section", key, got)
 		}
 	}

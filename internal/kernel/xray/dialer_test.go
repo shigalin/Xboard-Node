@@ -729,7 +729,9 @@ func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
 }
 
 // Dials order families by kernel.EgressForDial, which never waits. They must
-// not call kernel.DetectEgress, which waits for the probe to build configs.
+// not call kernel.DetectEgress, which may wait for the first probe of the
+// process to build configs. This catches a dialer that reads the variable at
+// dial time, not one that captured its value when the package initialized.
 func TestDefaultSystemDialerDoesNotWaitForEgressProbe(t *testing.T) {
 	orig := kernel.DetectEgress
 	release := make(chan struct{})

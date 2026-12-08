@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1259,4 +1260,45 @@ func TestBuildConfig_DefaultEgressDNS(t *testing.T) {
 			t.Fatalf("custom_config dns did not override default: %+v", parsed.DNS.Servers)
 		}
 	})
+}
+
+// Fields inside route match without regard to case, as sing-box's decoder
+// matches them: "Rules" are prepended, "Rule_Set" is added and "Final"
+// replaces the generated one. An outbound is different: sing-box strips
+// "type" and "tag" by exact name and rejects any other spelling, so a
+// custom_outbound tagged "Tag" fails however the node reads it.
+func TestMergeCustomSingbox_NestedKeysIgnoreCase(t *testing.T) {
+	kcfg := config.KernelConfig{Type: "singbox",
+		CustomConfigData: map[string]any{"route": map[string]any{
+			"Rules":    []any{map[string]any{"domain_suffix": []any{"nested.example"}, "action": "reject"}},
+			"Rule_Set": []any{map[string]any{"tag": "nested-set", "type": "inline", "rules": []any{map[string]any{"domain": []any{"set.example"}}}}},
+			"Final":    "block",
+		}},
+	}
+	data, err := json.Marshal(buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := singJSON.UnmarshalExtendedContext[option.Options](include.Context(context.Background()), data)
+	if err != nil {
+		t.Fatalf("generated config rejected by sing-box: %v\n%s", err, data)
+	}
+	if opts.Route == nil || opts.Route.Final != "block" {
+		t.Fatalf("route = %+v, want the custom final", opts.Route)
+	}
+	if len(opts.Route.Rules) < 2 || !strings.Contains(fmt.Sprint(opts.Route.Rules[0].DefaultOptions.DomainSuffix), "nested.example") {
+		t.Errorf("first rule = %+v, want the custom rule first and the generated ones after", opts.Route.Rules[0])
+	}
+	if len(opts.Route.RuleSet) != 1 || !strings.Contains(fmt.Sprint(opts.Route.RuleSet[0]), "nested-set") {
+		t.Errorf("rule_set = %+v, want the custom rule set", opts.Route.RuleSet)
+	}
+
+	kcfg.CustomOutbound = []map[string]any{{"Tag": "direct", "type": "direct"}}
+	data, err = json.Marshal(buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := singJSON.UnmarshalExtendedContext[option.Options](include.Context(context.Background()), data); err == nil || !strings.Contains(err.Error(), `unknown field "Tag"`) {
+		t.Errorf("an outbound spelling \"Tag\" decoded with %v, want sing-box to reject it", err)
+	}
 }
