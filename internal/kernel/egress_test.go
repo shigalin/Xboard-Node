@@ -179,17 +179,23 @@ func TestLookupSystemIPs_DoesNotJoinDefaultResolverLookup(t *testing.T) {
 // newTestEgressCache returns a cache of its own whose probe blocks until
 // release and returns result. Nothing outside it changes, so a caller or
 // probe that outlives a failed test cannot write into another test's state.
+// The background refresh is off and the first wait is long; tests that need
+// them set the fields before the first lookup.
 func newTestEgressCache(t *testing.T, cached EgressProfile, stored bool, result EgressProfile) (c *egressCache, calls *atomic.Int32, entered <-chan struct{}, release func()) {
 	t.Helper()
 	calls = new(atomic.Int32)
 	enteredCh := make(chan struct{}, 64)
 	releaseCh := make(chan struct{})
+	stop := make(chan struct{})
 	release = sync.OnceFunc(func() { close(releaseCh) })
 	t.Cleanup(release)
+	t.Cleanup(func() { close(stop) })
 	c = &egressCache{
-		ttl:    egressCacheTTL,
-		val:    cached,
-		stored: stored,
+		ttl:       egressCacheTTL,
+		firstWait: time.Minute,
+		stop:      stop,
+		val:       cached,
+		stored:    stored,
 		probe: func() EgressProfile {
 			calls.Add(1)
 			select {
@@ -237,9 +243,27 @@ func (c *egressCache) snapshot() (EgressProfile, bool) {
 	return c.val, c.stored
 }
 
+// settled waits until no probe runs and returns the stored value.
+func (c *egressCache) settled(t *testing.T) EgressProfile {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		run, val := c.running, c.val
+		c.mu.Unlock()
+		if run == nil {
+			return val
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the probe to store")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // Before any probe has stored a value, dials take the zero profile at once
 // and share one probe, however many of them miss. A config build waits for
-// the probe instead of building on the zero profile.
+// that probe, within the first-wait bound.
 func TestEgressColdStartDialsDoNotWait(t *testing.T) {
 	slow := EgressProfile{HasIPv6: true}
 	c, calls, entered, release := newTestEgressCache(t, EgressProfile{}, false, slow)
@@ -270,9 +294,39 @@ func TestEgressColdStartDialsDoNotWait(t *testing.T) {
 	}
 }
 
-// When the value expires, dials take it at once while one probe refreshes it.
-// A config build waits for the refresh rather than baking in a value that may
-// be long out of date. Only that probe stores.
+// A first probe that does not return holds config builds only until
+// firstWait after the cache was first used. Every build after that takes
+// the zero profile at once, so a stuck probe cannot add its delay to each
+// build, and a later build does not start another probe.
+func TestEgressFirstWaitIsBounded(t *testing.T) {
+	c, calls, entered, _ := newTestEgressCache(t, EgressProfile{}, false, EgressProfile{HasIPv6: true})
+	c.firstWait = 300 * time.Millisecond
+
+	begin := time.Now()
+	first := async(c.wait)
+	receive(t, entered, "the probe to start")
+	pending(t, first, "the first config build")
+	if got := receive(t, first, "the first config build"); got != (EgressProfile{}) {
+		t.Errorf("first config build = %+v, want the zero profile", got)
+	}
+	if waited := time.Since(begin); waited < c.firstWait {
+		t.Errorf("first config build returned after %v, before the %v bound", waited, c.firstWait)
+	}
+
+	begin = time.Now()
+	if got := receive(t, async(c.wait), "a later config build"); got != (EgressProfile{}) {
+		t.Errorf("later config build = %+v, want the zero profile", got)
+	}
+	if waited := time.Since(begin); waited >= c.firstWait/2 {
+		t.Errorf("later config build waited %v for a probe past the first-wait bound", waited)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("probes = %d, want 1", n)
+	}
+}
+
+// When the value expires, dials and config builds take it at once while one
+// probe refreshes it. Only that probe stores.
 func TestEgressRefreshRunsOneProbe(t *testing.T) {
 	old := EgressProfile{HasIPv4: true}
 	fresh := EgressProfile{HasIPv6: true}
@@ -286,17 +340,46 @@ func TestEgressRefreshRunsOneProbe(t *testing.T) {
 			receive(t, entered, "the refresh to start")
 		}
 	}
-	build := async(c.wait)
-	pending(t, build, "a config build")
+	if got := receive(t, async(c.wait), "a config build during the refresh"); got != old {
+		t.Errorf("config build during the refresh = %+v, want the stored %+v", got, old)
+	}
 
 	release()
-	if got := receive(t, build, "a config build"); got != fresh {
-		t.Errorf("config build = %+v, want %+v from the refresh", got, fresh)
+	if got := c.settled(t); got != fresh {
+		t.Errorf("stored after the refresh = %+v, want %+v", got, fresh)
 	}
 	if got := receive(t, async(c.now), "a dial after the refresh"); got != fresh {
 		t.Errorf("dial after the refresh = %+v, want %+v", got, fresh)
 	}
+	if got := receive(t, async(c.wait), "a config build after the refresh"); got != fresh {
+		t.Errorf("config build after the refresh = %+v, want %+v", got, fresh)
+	}
 	if n := calls.Load(); n != 1 {
 		t.Errorf("probes = %d, want 1", n)
+	}
+}
+
+// The background refresh replaces the stored value while it is still fresh
+// and nobody asks for it, so a build after a quiet spell gets a recent value.
+func TestEgressBackgroundRefresh(t *testing.T) {
+	old := EgressProfile{HasIPv4: true}
+	fresh := EgressProfile{HasIPv6: true}
+	c, calls, _, release := newTestEgressCache(t, old, true, fresh)
+	c.expiry = time.Now().Add(time.Hour)
+	c.refreshEvery = 10 * time.Millisecond
+	release()
+
+	if got := c.now(); got != old {
+		t.Fatalf("first lookup = %+v, want the fresh stored %+v", got, old)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("background refresh ran %d probes in 5s, want at least 2", calls.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got, _ := c.snapshot(); got != fresh {
+		t.Errorf("stored after the background refresh = %+v, want %+v", got, fresh)
 	}
 }

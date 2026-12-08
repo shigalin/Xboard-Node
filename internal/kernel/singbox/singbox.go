@@ -48,7 +48,7 @@ type SingBox struct {
 	nodeConfig *model.NodeSpec
 	tls        kernel.TLSCert
 	// egress is the profile the running config was built with. User updates
-	// rebuild the config with it instead of probing the routes again: the
+	// rebuild the config with it instead of reading kernel.DetectEgress: the
 	// generated DNS section is not swapped in place, so they need no new one.
 	egress kernel.EgressProfile
 	// sharedKey identifies everything in the running config except the
@@ -1063,8 +1063,9 @@ func buildUserMap(users []model.UserSpec) map[string]int {
 // runningEgress returns the profile of the running config. Requires s.mu.
 func (s *SingBox) runningEgress() kernel.EgressProfile { return s.egress }
 
-// egressRecorder probes the routes the first time a config build needs the
-// profile, and returns the same profile to later builds of that change.
+// egressRecorder reads kernel.DetectEgress the first time a config build
+// needs the profile, and returns the same profile to later builds of that
+// change.
 type egressRecorder struct {
 	profile  kernel.EgressProfile
 	detected bool
