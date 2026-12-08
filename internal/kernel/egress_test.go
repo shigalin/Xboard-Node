@@ -198,6 +198,7 @@ func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	other := EgressProfile{HasIPv4: true, HasIPv6: true}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseProbe := endProbeOnCleanup(t, release)
 	var mu sync.Mutex
 	var calls int
 	probeEgress = func() EgressProfile {
@@ -226,7 +227,7 @@ func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second caller waited for the running probe")
 	}
-	close(release)
+	releaseProbe()
 	if got := <-firstDone; got != running {
 		t.Errorf("first caller = %+v, want %+v", got, running)
 	}
@@ -261,6 +262,7 @@ func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
 	second := EgressProfile{HasIPv4: true, HasIPv6: true}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseProbe := endProbeOnCleanup(t, release)
 	var mu sync.Mutex
 	var calls int
 	probeEgress = func() EgressProfile {
@@ -297,7 +299,7 @@ func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
 		t.Errorf("cache populated before the first probe completed: value=%+v expiry=%v stored=%v", value, expiry, stored)
 	}
 
-	close(release)
+	releaseProbe()
 	if got := <-firstDone; got != first {
 		t.Errorf("first caller = %+v, want %+v", got, first)
 	}
@@ -310,3 +312,31 @@ func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
 		t.Errorf("probes = %d, want 2 (the third call must hit the cache)", calls)
 	}
 }
+
+// endProbeOnCleanup returns a function that lets a probe blocked on release
+// return. Cleanup calls it too, and waits for the probe to give up its slot,
+// before the restore registered earlier runs: a test that fails while the
+// probe is blocked would otherwise leave the slot taken for later tests.
+func endProbeOnCleanup(t *testing.T, release chan struct{}) func() {
+	t.Helper()
+	releaseProbe := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		releaseProbe()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			egressCacheMu.Lock()
+			probing := egressProbing
+			egressCacheMu.Unlock()
+			if !probing {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Error("the egress probe did not end after its release")
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	return releaseProbe
+}
+
