@@ -386,11 +386,10 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
-			s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
-				CustomConfigData: map[string]any{"route": tc.route}})
-			defer s.Stop()
-			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
-			err := s.Start(spec, users, kernel.TLSCert{})
+			s, err := startOnFreePort(t, users, func() *SingBox {
+				return New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+					CustomConfigData: map[string]any{"route": tc.route}})
+			})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("the config was accepted, want a decode error")
@@ -410,6 +409,23 @@ func TestDefaultInterfaceWinsOverAutoDetect(t *testing.T) {
 				t.Errorf("BindInterface = %q, want %q", got, tc.wantBindTo)
 			}
 		})
+	}
+}
+
+// startOnFreePort starts a socks node on a port from freePort, retrying on
+// another port when the bind fails. freePort closes its probe before sing-box
+// binds "::", and any wildcard listener opened in between, in this process or
+// another, can take the port.
+func startOnFreePort(t *testing.T, users []model.UserSpec, newBox func() *SingBox) (*SingBox, error) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		s := newBox()
+		t.Cleanup(s.Stop)
+		spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
+		err := s.Start(spec, users, kernel.TLSCert{})
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) || attempt == 3 {
+			return s, err
+		}
 	}
 }
 
