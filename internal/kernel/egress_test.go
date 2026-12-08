@@ -175,27 +175,28 @@ func TestLookupSystemIPs_DoesNotJoinDefaultResolverLookup(t *testing.T) {
 	}
 }
 
-// Two callers can probe at once after the cache expires. A probe that started
-// earlier and returns later must not replace the result of a newer probe.
-func TestDetectEgressCachedKeepsNewerProbe(t *testing.T) {
+// Callers that miss the cache together must not probe concurrently: a probe
+// that started earlier can sample the routes later, so no start order tells
+// which result is newer. The second caller waits for the running probe.
+func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	origProbe := probeEgress
 	egressCacheMu.Lock()
-	origVal, origExpiry, origProbeSeq, origCacheSeq := egressCacheVal, egressCacheExpiry, egressProbeSeq, egressCacheSeq
-	egressCacheVal, egressCacheExpiry = EgressProfile{}, time.Time{}
+	origVal, origExpiry := egressCacheVal, egressCacheExpiry
+	egressCacheVal, egressCacheExpiry, egressInFlight = EgressProfile{}, time.Time{}, nil
 	egressCacheMu.Unlock()
 	t.Cleanup(func() {
 		probeEgress = origProbe
 		egressCacheMu.Lock()
-		egressCacheVal, egressCacheExpiry, egressProbeSeq, egressCacheSeq = origVal, origExpiry, origProbeSeq, origCacheSeq
+		egressCacheVal, egressCacheExpiry = origVal, origExpiry
 		egressCacheMu.Unlock()
 	})
 
-	older := EgressProfile{HasIPv4: true, HasIPv6: true}
-	newer := EgressProfile{HasIPv6: true}
+	running := EgressProfile{HasIPv6: true}
+	other := EgressProfile{HasIPv4: true, HasIPv6: true}
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	var calls int
 	var mu sync.Mutex
+	var calls int
 	probeEgress = func() EgressProfile {
 		mu.Lock()
 		calls++
@@ -204,27 +205,34 @@ func TestDetectEgressCachedKeepsNewerProbe(t *testing.T) {
 		if first {
 			close(entered)
 			<-release
-			return older
+			return running
 		}
-		return newer
+		return other
 	}
 
-	done := make(chan EgressProfile, 1)
-	go func() { done <- detectEgressCached() }()
+	firstDone := make(chan EgressProfile, 1)
+	go func() { firstDone <- detectEgressCached() }()
 	<-entered
-	if got := detectEgressCached(); got != newer {
-		t.Fatalf("second probe = %+v, want %+v", got, newer)
+	secondDone := make(chan EgressProfile, 1)
+	go func() { secondDone <- detectEgressCached() }()
+	select {
+	case got := <-secondDone:
+		t.Fatalf("second caller returned %+v while the first probe was running", got)
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
-	if got := <-done; got != newer {
-		t.Errorf("the earlier caller returned %+v, want the newer %+v", got, newer)
+	if got := <-firstDone; got != running {
+		t.Errorf("first caller = %+v, want %+v", got, running)
 	}
-	if got := detectEgressCached(); got != newer {
-		t.Errorf("cache = %+v after the earlier probe returned, want the newer %+v", got, newer)
+	if got := <-secondDone; got != running {
+		t.Errorf("second caller = %+v, want the running probe's %+v", got, running)
+	}
+	if got := detectEgressCached(); got != running {
+		t.Errorf("cache = %+v, want %+v", got, running)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if calls != 2 {
-		t.Errorf("probes = %d, want 2 (the third call must hit the cache)", calls)
+	if calls != 1 {
+		t.Errorf("probes = %d, want 1", calls)
 	}
 }

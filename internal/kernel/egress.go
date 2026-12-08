@@ -43,11 +43,15 @@ var (
 	egressCacheMu     sync.Mutex
 	egressCacheVal    EgressProfile
 	egressCacheExpiry time.Time
-	// egressProbeSeq numbers probes in the order they start. egressCacheSeq
-	// is the number of the probe behind egressCacheVal.
-	egressProbeSeq uint64
-	egressCacheSeq uint64
+	// egressInFlight is the probe running now, if any. Only one probe runs at
+	// a time, so probes sample the routes in the order they store results.
+	egressInFlight *egressProbe
 )
+
+type egressProbe struct {
+	done   chan struct{}
+	result EgressProfile
+}
 
 func detectEgressCached() EgressProfile {
 	now := time.Now()
@@ -57,23 +61,30 @@ func detectEgressCached() EgressProfile {
 		egressCacheMu.Unlock()
 		return p
 	}
-	egressProbeSeq++
-	seq := egressProbeSeq
+	// Callers that miss while a probe runs wait for its result rather than
+	// start a probe that could sample earlier and store later.
+	if probe := egressInFlight; probe != nil {
+		egressCacheMu.Unlock()
+		<-probe.done
+		return probe.result
+	}
+	probe := &egressProbe{done: make(chan struct{})}
+	egressInFlight = probe
 	egressCacheMu.Unlock()
 
-	p := probeEgress()
+	defer func() {
+		egressCacheMu.Lock()
+		egressInFlight = nil
+		egressCacheMu.Unlock()
+		close(probe.done)
+	}()
+	probe.result = probeEgress()
 
 	egressCacheMu.Lock()
-	defer egressCacheMu.Unlock()
-	// Callers that miss together probe concurrently. A probe that started
-	// before the cached one reflects older routes, so it yields to it.
-	if seq < egressCacheSeq {
-		return egressCacheVal
-	}
-	egressCacheVal = p
-	egressCacheSeq = seq
+	egressCacheVal = probe.result
 	egressCacheExpiry = time.Now().Add(egressCacheTTL)
-	return p
+	egressCacheMu.Unlock()
+	return probe.result
 }
 
 // probeEgress queries the routing table. Tests replace it to control timing.
