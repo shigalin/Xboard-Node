@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -623,4 +624,80 @@ func TestSystemDialer_AnyIPv6SendThroughKeepsIPv4AndConcreteFilters(t *testing.T
 			t.Fatalf("concrete IPv6 src dialed %q, want 2001:db8::60", got)
 		}
 	})
+}
+
+// Every attempt, in both lanes, must carry the caller's source address and
+// socket options: they carry sendThrough, mark, interface binding, TFO and
+// keepalive.
+func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
+	v4 := netip.MustParseAddr("192.0.2.70")
+	v6 := netip.MustParseAddr("2001:db8::70")
+	src := xnet.AnyIP
+	sockopt := &internet.SocketConfig{Mark: 7}
+
+	var mu sync.Mutex
+	var attempts []string
+	v4Tried := make(chan struct{})
+	d := &systemDialer{
+		inner: &stubSystemDialer{
+			dial: func(ctx context.Context, gotSrc xnet.Address, dest xnet.Destination, gotSockopt *internet.SocketConfig) (xnet.Conn, error) {
+				mu.Lock()
+				attempts = append(attempts, dest.Address.IP().String())
+				mu.Unlock()
+				if gotSrc != src || gotSockopt != sockopt {
+					t.Errorf("dial %v got src=%v sockopt=%p, want src=%v sockopt=%p", dest, gotSrc, gotSockopt, src, sockopt)
+				}
+				if dest.Address.Family().IsIPv4() {
+					close(v4Tried)
+					return nil, errors.New("connection refused")
+				}
+				// The IPv6 lane may start on its timer before the IPv4 lane
+				// dials. Succeed only after the IPv4 attempt, so both are seen.
+				select {
+				case <-v4Tried:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			},
+		},
+		lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{v4, v6}, nil
+		},
+		detectEgress: func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true, HasIPv6: true} },
+		// Short, so the test does not depend on the immediate fallback that
+		// other tests cover.
+		fallbackDelay: 10 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type result struct {
+		conn xnet.Conn
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		conn, err := d.Dial(ctx, src, xnet.TCPDestination(xnet.DomainAddress("dual.example"), 443), sockopt)
+		done <- result{conn, err}
+	}()
+	// Bound the wait: a dialer that never starts the fallback lane returns
+	// only when a lane does, not when ctx ends.
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dial did not return within 5s")
+	}
+	if res.err != nil {
+		t.Fatalf("Dial failed: %v", res.err)
+	}
+	_ = res.conn.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempts) != 2 || !slices.Contains(attempts, "192.0.2.70") || !slices.Contains(attempts, "2001:db8::70") {
+		t.Fatalf("attempts = %v, want one IPv4 and one IPv6 attempt", attempts)
+	}
 }
