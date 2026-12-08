@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/app/proxyman"
+	xraytls "github.com/xtls/xray-core/transport/internet/tls"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -774,5 +775,54 @@ func TestBuildConfig_CustomOutboundProxyTagAndBlockParseCleanly(t *testing.T) {
 	}
 	if !foundBlock {
 		t.Fatal("default block outbound missing from parsed config")
+	}
+}
+
+func TestBuildConfig_DefaultDirectPreservesIsolationAndDefaults(t *testing.T) {
+	spec := testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443, TLS: 1, ServerName: "example.com"})
+	raw := buildConfig(testKernelCfg, spec, testUsers, kernel.TLSCert{})
+	if _, exists := raw["dns"]; exists {
+		t.Fatalf("default config must not inject global xray dns block, got %v", raw["dns"])
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		t.Fatalf("parseConfig failed: %v", err)
+	}
+
+	// Default direct outbound must not set sockopt.domainStrategy (which routes
+	// through Xray's process-global dnsClient and breaks multi-instance isolation).
+	for _, ob := range cfg.Outbound {
+		if ob.Tag != "direct" {
+			continue
+		}
+		if ob.SenderSettings == nil {
+			continue
+		}
+		sender, err := ob.GetSenderSettings().GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if so := sender.(*proxyman.SenderConfig).GetStreamSettings().GetSocketSettings(); so != nil {
+			if so.DomainStrategy != 0 || so.Tfo != 0 || so.TcpCongestion != "" {
+				t.Errorf("unexpected default direct sockopt: strategy=%v tfo=%d cc=%q", so.DomainStrategy, so.Tfo, so.TcpCongestion)
+			}
+		}
+	}
+
+	// Inbound must preserve Xray defaults (no forced TFO, CC, or session resumption).
+	receiver, err := cfg.Inbound[0].GetReceiverSettings().GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := receiver.(*proxyman.ReceiverConfig).GetStreamSettings()
+	if stream.GetSocketSettings().GetTfo() != 0 || stream.GetSocketSettings().GetTcpCongestion() != "" {
+		t.Errorf("inbound must not force TFO or CC: tfo=%d cc=%q", stream.GetSocketSettings().GetTfo(), stream.GetSocketSettings().GetTcpCongestion())
+	}
+	sec, err := stream.SecuritySettings[0].GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sec.(*xraytls.Config).EnableSessionResumption {
+		t.Error("expected EnableSessionResumption=false (preserve Xray anti-fingerprinting default)")
 	}
 }

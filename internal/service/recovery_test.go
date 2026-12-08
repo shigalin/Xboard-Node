@@ -167,6 +167,7 @@ func TestInvalidDependenciesAreRejectedBeforeListenerRelease(t *testing.T) {
 		{`{"dns":{"final":"missing"}}`, "default DNS server"},
 		{`{"dns":{"servers":[{"type":"udp","tag":"resolver","server":"127.0.0.1","detour":"missing"}]}}`, "outbound detour not found"},
 		{`{"dns":{"servers":[{"type":"udp","tag":"resolver","server":"127.0.0.1","detour":"direct"}]}}`, "empty direct outbound"},
+		{`{"dns":{"servers":[{"type":"https","tag":"doh","server":"dns.example.com","detour":"direct"}]}}`, "empty direct outbound"},
 	} {
 		write(tc.config)
 		if err := s.applyNodeConfig(ctx, spec); err == nil || !strings.Contains(err.Error(), tc.failure) {

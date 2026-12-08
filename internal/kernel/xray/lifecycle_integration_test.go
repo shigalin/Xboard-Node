@@ -213,7 +213,7 @@ func TestCoreDispatchLinkForceCloseEndsDialingSession(t *testing.T) {
 	ld, ctx := liveTestDispatcher(t)
 	dialer := &blockingDialer{dialing: make(chan struct{})}
 	internet.UseAlternativeSystemDialer(dialer)
-	t.Cleanup(func() { internet.UseAlternativeSystemDialer(nil) })
+	t.Cleanup(func() { internet.UseAlternativeSystemDialer(defaultSystemDialer) })
 	client, peer := stdnet.Pipe()
 	t.Cleanup(func() { client.Close(); peer.Close() })
 	done := make(chan error, 1)

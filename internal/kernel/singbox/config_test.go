@@ -13,6 +13,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/panel"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	singJSON "github.com/sagernet/sing/common/json"
@@ -1161,4 +1162,101 @@ func TestBuildInbounds_SnellSharedUserKeyShadowTLS(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBuildConfig_DefaultEgressDNS(t *testing.T) {
+	origDetect := kernel.DetectEgress
+	t.Cleanup(func() { kernel.DetectEgress = origDetect })
+
+	ctx := include.Context(context.Background())
+
+	for _, tc := range []struct {
+		name         string
+		profile      kernel.EgressProfile
+		wantStrategy C.DomainStrategy
+	}{
+		{
+			name:         "dual-stack prefers IPv4",
+			profile:      kernel.EgressProfile{HasIPv4: true, HasIPv6: true},
+			wantStrategy: C.DomainStrategyPreferIPv4,
+		},
+		{
+			name:         "pure IPv6 prefers IPv6",
+			profile:      kernel.EgressProfile{HasIPv4: false, HasIPv6: true},
+			wantStrategy: C.DomainStrategyPreferIPv6,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kernel.DetectEgress = func() kernel.EgressProfile { return tc.profile }
+			cfg := buildConfig(config.KernelConfig{Type: "singbox", LogLevel: "warn"},
+				testNodeSpec(&panel.NodeConfig{Protocol: "snell", Version: 5, ServerPort: 443, ServerKey: "0123456789abcdef"}),
+				testUsers, kernel.TLSCert{})
+			data, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
+			if err != nil {
+				t.Fatalf("sing-box rejected generated config: %v\n%s", err, data)
+			}
+			if parsed.DNS == nil {
+				t.Fatal("expected default DNS config")
+			}
+			if parsed.DNS.Optimistic != nil && parsed.DNS.Optimistic.Enabled {
+				t.Fatalf("optimistic DNS must stay disabled by default (locked sing-box retains stale entries on TTL=0 refreshes)")
+			}
+			if C.DomainStrategy(parsed.DNS.Strategy) != tc.wantStrategy {
+				t.Errorf("DNS strategy = %v, want %v", parsed.DNS.Strategy, tc.wantStrategy)
+			}
+			if len(parsed.DNS.Servers) != 1 || parsed.DNS.Servers[0].Type != C.DNSTypeLocal {
+				t.Errorf("unexpected DNS servers: %+v", parsed.DNS.Servers)
+			}
+			// Default direct outbound must remain empty so detouring DNS to "direct"
+			// is still rejected during preflight (avoiding DNS query loopback), and
+			// buildConfig must not inject synthetic route-options rules that could
+			// override custom direct outbounds.
+			directOpts, ok := parsed.Outbounds[0].Options.(*option.DirectOutboundOptions)
+			if !ok {
+				t.Fatalf("expected DirectOutboundOptions, got %T", parsed.Outbounds[0].Options)
+			}
+			if directOpts.FallbackDelay != 0 || directOpts.TCPFastOpen {
+				t.Errorf("default direct outbound must stay empty, got fallback_delay=%v tfo=%v", directOpts.FallbackDelay, directOpts.TCPFastOpen)
+			}
+			if parsed.Route != nil && len(parsed.Route.Rules) > 0 && parsed.Route.Rules[0].DefaultOptions.Action == C.RuleActionTypeRouteOptions {
+				t.Errorf("unexpected synthetic route-options rule: %+v", parsed.Route.Rules[0])
+			}
+			snellOpts, ok := parsed.Inbounds[0].Options.(*option.SnellInboundOptions)
+			if !ok {
+				t.Fatalf("expected SnellInboundOptions, got %T", parsed.Inbounds[0].Options)
+			}
+			if snellOpts.TCPFastOpen {
+				t.Error("default inbound must not enable TCPFastOpen")
+			}
+		})
+	}
+
+	t.Run("custom_config overrides default DNS", func(t *testing.T) {
+		kernel.DetectEgress = func() kernel.EgressProfile { return kernel.EgressProfile{HasIPv4: true} }
+		kcfg := config.KernelConfig{
+			Type:     "singbox",
+			LogLevel: "warn",
+			CustomConfigData: map[string]any{
+				"dns": map[string]any{
+					"servers": []any{map[string]any{"type": "udp", "tag": "cf", "server": "1.1.1.1"}},
+				},
+			},
+		}
+		cfg := buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "snell", Version: 5, ServerPort: 443, ServerKey: "0123456789abcdef"}), testUsers, kernel.TLSCert{})
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
+		if err != nil {
+			t.Fatalf("sing-box rejected custom DNS config: %v", err)
+		}
+		if len(parsed.DNS.Servers) != 1 || parsed.DNS.Servers[0].Tag != "cf" {
+			t.Fatalf("custom_config dns did not override default: %+v", parsed.DNS.Servers)
+		}
+	})
 }
