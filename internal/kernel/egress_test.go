@@ -174,3 +174,57 @@ func TestLookupSystemIPs_DoesNotJoinDefaultResolverLookup(t *testing.T) {
 		t.Errorf("earlier LookupIP = %v, want [192.0.2.1]", ips)
 	}
 }
+
+// Two callers can probe at once after the cache expires. A probe that started
+// earlier and returns later must not replace the result of a newer probe.
+func TestDetectEgressCachedKeepsNewerProbe(t *testing.T) {
+	origProbe := probeEgress
+	egressCacheMu.Lock()
+	origVal, origExpiry, origProbeSeq, origCacheSeq := egressCacheVal, egressCacheExpiry, egressProbeSeq, egressCacheSeq
+	egressCacheVal, egressCacheExpiry = EgressProfile{}, time.Time{}
+	egressCacheMu.Unlock()
+	t.Cleanup(func() {
+		probeEgress = origProbe
+		egressCacheMu.Lock()
+		egressCacheVal, egressCacheExpiry, egressProbeSeq, egressCacheSeq = origVal, origExpiry, origProbeSeq, origCacheSeq
+		egressCacheMu.Unlock()
+	})
+
+	older := EgressProfile{HasIPv4: true, HasIPv6: true}
+	newer := EgressProfile{HasIPv6: true}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls int
+	var mu sync.Mutex
+	probeEgress = func() EgressProfile {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+			return older
+		}
+		return newer
+	}
+
+	done := make(chan EgressProfile, 1)
+	go func() { done <- detectEgressCached() }()
+	<-entered
+	if got := detectEgressCached(); got != newer {
+		t.Fatalf("second probe = %+v, want %+v", got, newer)
+	}
+	close(release)
+	if got := <-done; got != newer {
+		t.Errorf("the earlier caller returned %+v, want the newer %+v", got, newer)
+	}
+	if got := detectEgressCached(); got != newer {
+		t.Errorf("cache = %+v after the earlier probe returned, want the newer %+v", got, newer)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 2 {
+		t.Errorf("probes = %d, want 2 (the third call must hit the cache)", calls)
+	}
+}

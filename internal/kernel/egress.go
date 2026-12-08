@@ -43,6 +43,10 @@ var (
 	egressCacheMu     sync.Mutex
 	egressCacheVal    EgressProfile
 	egressCacheExpiry time.Time
+	// egressProbeSeq numbers probes in the order they start. egressCacheSeq
+	// is the number of the probe behind egressCacheVal.
+	egressProbeSeq uint64
+	egressCacheSeq uint64
 )
 
 func detectEgressCached() EgressProfile {
@@ -53,18 +57,31 @@ func detectEgressCached() EgressProfile {
 		egressCacheMu.Unlock()
 		return p
 	}
+	egressProbeSeq++
+	seq := egressProbeSeq
 	egressCacheMu.Unlock()
 
-	p := EgressProfile{
+	p := probeEgress()
+
+	egressCacheMu.Lock()
+	defer egressCacheMu.Unlock()
+	// Callers that miss together probe concurrently. A probe that started
+	// before the cached one reflects older routes, so it yields to it.
+	if seq < egressCacheSeq {
+		return egressCacheVal
+	}
+	egressCacheVal = p
+	egressCacheSeq = seq
+	egressCacheExpiry = time.Now().Add(egressCacheTTL)
+	return p
+}
+
+// probeEgress queries the routing table. Tests replace it to control timing.
+var probeEgress = func() EgressProfile {
+	return EgressProfile{
 		HasIPv4: hasUDPRoute("udp4", ipv4RouteProbeAddr),
 		HasIPv6: hasUDPRoute("udp6", ipv6RouteProbeAddr),
 	}
-
-	egressCacheMu.Lock()
-	egressCacheVal = p
-	egressCacheExpiry = time.Now().Add(egressCacheTTL)
-	egressCacheMu.Unlock()
-	return p
 }
 
 // hasUDPRoute uses connect(2) on a UDP socket to query the kernel's routing
