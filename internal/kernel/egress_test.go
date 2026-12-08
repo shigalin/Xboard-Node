@@ -289,15 +289,24 @@ func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second caller waited for the first probe")
 	}
+	// Check before the first probe can overwrite an early cache write.
+	egressCacheMu.Lock()
+	value, expiry, stored := egressCacheVal, egressCacheExpiry, egressCacheStored
+	egressCacheMu.Unlock()
+	if value != (EgressProfile{}) || !expiry.IsZero() || stored {
+		t.Errorf("cache populated before the first probe completed: value=%+v expiry=%v stored=%v", value, expiry, stored)
+	}
+
 	close(release)
 	if got := <-firstDone; got != first {
 		t.Errorf("first caller = %+v, want %+v", got, first)
 	}
-	// Only the probe that held the slot stores its result.
-	mu.Lock()
-	calls = 2
-	mu.Unlock()
 	if got := detectEgressCached(); got != first {
 		t.Errorf("cache = %+v, want %+v from the first probe", got, first)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 2 {
+		t.Errorf("probes = %d, want 2 (the third call must hit the cache)", calls)
 	}
 }
