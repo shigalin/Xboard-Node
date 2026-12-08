@@ -43,15 +43,12 @@ var (
 	egressCacheMu     sync.Mutex
 	egressCacheVal    EgressProfile
 	egressCacheExpiry time.Time
-	// egressInFlight is the probe running now, if any. Only one probe runs at
-	// a time, so probes sample the routes in the order they store results.
-	egressInFlight *egressProbe
+	// egressCacheStored is set once a probe has stored egressCacheVal.
+	egressCacheStored bool
+	// egressProbing is set while the probe that stores runs. Only that probe
+	// stores, so stored results follow the order the routes were sampled.
+	egressProbing bool
 )
-
-type egressProbe struct {
-	done   chan struct{}
-	result EgressProfile
-}
 
 func detectEgressCached() EgressProfile {
 	now := time.Now()
@@ -61,30 +58,33 @@ func detectEgressCached() EgressProfile {
 		egressCacheMu.Unlock()
 		return p
 	}
-	// Callers that miss while a probe runs wait for its result rather than
-	// start a probe that could sample earlier and store later.
-	if probe := egressInFlight; probe != nil {
+	// Callers that miss while a probe runs do not wait: DetectEgress has no
+	// deadline, and a dial must not wait past its own. They take the cached
+	// value, or before any probe has stored one, probe without storing.
+	if egressProbing {
+		p, stored := egressCacheVal, egressCacheStored
 		egressCacheMu.Unlock()
-		<-probe.done
-		return probe.result
+		if stored {
+			return p
+		}
+		return probeEgress()
 	}
-	probe := &egressProbe{done: make(chan struct{})}
-	egressInFlight = probe
+	egressProbing = true
 	egressCacheMu.Unlock()
 
 	defer func() {
 		egressCacheMu.Lock()
-		egressInFlight = nil
+		egressProbing = false
 		egressCacheMu.Unlock()
-		close(probe.done)
 	}()
-	probe.result = probeEgress()
+	p := probeEgress()
 
 	egressCacheMu.Lock()
-	egressCacheVal = probe.result
+	egressCacheVal = p
+	egressCacheStored = true
 	egressCacheExpiry = time.Now().Add(egressCacheTTL)
 	egressCacheMu.Unlock()
-	return probe.result
+	return p
 }
 
 // probeEgress queries the routing table. Tests replace it to control timing.

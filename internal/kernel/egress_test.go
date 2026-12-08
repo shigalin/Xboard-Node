@@ -177,17 +177,20 @@ func TestLookupSystemIPs_DoesNotJoinDefaultResolverLookup(t *testing.T) {
 
 // Callers that miss the cache together must not probe concurrently: a probe
 // that started earlier can sample the routes later, so no start order tells
-// which result is newer. The second caller waits for the running probe.
+// which result is newer. They must not wait for the running probe either:
+// DetectEgress has no deadline, and a dialer must not wait past its own. A
+// caller that misses while a probe runs gets the cached value at once.
 func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	origProbe := probeEgress
 	egressCacheMu.Lock()
-	origVal, origExpiry := egressCacheVal, egressCacheExpiry
-	egressCacheVal, egressCacheExpiry, egressInFlight = EgressProfile{}, time.Time{}, nil
+	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
+	cached := EgressProfile{HasIPv4: true}
+	egressCacheVal, egressCacheExpiry, egressCacheStored = cached, time.Time{}, true
 	egressCacheMu.Unlock()
 	t.Cleanup(func() {
 		probeEgress = origProbe
 		egressCacheMu.Lock()
-		egressCacheVal, egressCacheExpiry = origVal, origExpiry
+		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
 		egressCacheMu.Unlock()
 	})
 
@@ -217,15 +220,15 @@ func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	go func() { secondDone <- detectEgressCached() }()
 	select {
 	case got := <-secondDone:
-		t.Fatalf("second caller returned %+v while the first probe was running", got)
-	case <-time.After(50 * time.Millisecond):
+		if got != cached {
+			t.Errorf("second caller = %+v while the probe ran, want the cached %+v", got, cached)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller waited for the running probe")
 	}
 	close(release)
 	if got := <-firstDone; got != running {
 		t.Errorf("first caller = %+v, want %+v", got, running)
-	}
-	if got := <-secondDone; got != running {
-		t.Errorf("second caller = %+v, want the running probe's %+v", got, running)
 	}
 	if got := detectEgressCached(); got != running {
 		t.Errorf("cache = %+v, want %+v", got, running)
@@ -234,5 +237,67 @@ func TestDetectEgressCachedRunsOneProbeAtATime(t *testing.T) {
 	defer mu.Unlock()
 	if calls != 1 {
 		t.Errorf("probes = %d, want 1", calls)
+	}
+}
+
+// Before any probe has finished there is no cached value to return. A caller
+// that misses while the first probe runs probes for itself, without storing,
+// so it neither waits nor builds on a zero profile (a sing-box node of the
+// same process would bake that into its config).
+func TestDetectEgressCachedProbesWhileFirstProbeRuns(t *testing.T) {
+	origProbe := probeEgress
+	egressCacheMu.Lock()
+	origVal, origExpiry, origStored := egressCacheVal, egressCacheExpiry, egressCacheStored
+	egressCacheVal, egressCacheExpiry, egressCacheStored = EgressProfile{}, time.Time{}, false
+	egressCacheMu.Unlock()
+	t.Cleanup(func() {
+		probeEgress = origProbe
+		egressCacheMu.Lock()
+		egressCacheVal, egressCacheExpiry, egressCacheStored = origVal, origExpiry, origStored
+		egressCacheMu.Unlock()
+	})
+
+	first := EgressProfile{HasIPv6: true}
+	second := EgressProfile{HasIPv4: true, HasIPv6: true}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var calls int
+	probeEgress = func() EgressProfile {
+		mu.Lock()
+		calls++
+		isFirst := calls == 1
+		mu.Unlock()
+		if isFirst {
+			close(entered)
+			<-release
+			return first
+		}
+		return second
+	}
+
+	firstDone := make(chan EgressProfile, 1)
+	go func() { firstDone <- detectEgressCached() }()
+	<-entered
+	secondDone := make(chan EgressProfile, 1)
+	go func() { secondDone <- detectEgressCached() }()
+	select {
+	case got := <-secondDone:
+		if got != second {
+			t.Errorf("second caller = %+v, want its own probe %+v", got, second)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller waited for the first probe")
+	}
+	close(release)
+	if got := <-firstDone; got != first {
+		t.Errorf("first caller = %+v, want %+v", got, first)
+	}
+	// Only the probe that held the slot stores its result.
+	mu.Lock()
+	calls = 2
+	mu.Unlock()
+	if got := detectEgressCached(); got != first {
+		t.Errorf("cache = %+v, want %+v from the first probe", got, first)
 	}
 }
