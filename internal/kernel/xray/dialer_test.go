@@ -764,8 +764,13 @@ func TestSystemDialer_EgressCheckEndsWithDialDeadline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Dial waited for the egress check past its deadline")
 	}
-	if deadline := <-gotDeadline; deadline.IsZero() || deadline.After(callerDeadline) {
-		t.Errorf("egress check deadline = %v, want one no later than the caller's %v", deadline, callerDeadline)
+	select {
+	case deadline := <-gotDeadline:
+		if deadline.IsZero() || deadline.After(callerDeadline) {
+			t.Errorf("egress check deadline = %v, want one no later than the caller's %v", deadline, callerDeadline)
+		}
+	default:
+		t.Error("Dial returned without running the egress check")
 	}
 	if dialed.Load() {
 		t.Error("Dial went on to dial after the egress check gave up")
