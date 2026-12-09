@@ -13,14 +13,16 @@ import (
 )
 
 // sing-box decodes a rule in two passes: the matcher fields without regard
-// to case, then the action strictly, after removing the matcher fields by
-// their exact names. Since the 1.14 upgrade the action pass rejects a
-// matcher spelled in another case ("DOMAIN") for more actions than before,
-// including reject in DNS rules, so rules that 7f79189's sing-box accepted
-// would fail. canonicalizeRuleKeys renames those matcher keys to the names
-// sing-box removes, keeping the values the matcher pass reads. It changes
-// nothing else in the config; a rule whose matcher keys are all canonical
-// is left as it is.
+// to case, then the action, after removing the matcher fields by their
+// exact names. Upstream c04cd3a61 made the action pass of reject and
+// route-options rules, in route and dns rules, refuse every key it does not
+// know; 7f79189's sing-box ignored them. A matcher spelled in another case
+// ("DOMAIN") is such a key, although the matcher pass reads it.
+// canonicalizeRuleKeys renames those matcher keys to the names sing-box
+// removes, keeping the values the matcher pass reads, so these rules start
+// and match as before. Other unknown keys are left for sing-box to refuse,
+// as the release notes say. A rule whose matcher keys are all canonical is
+// left as it is.
 
 var (
 	routeMatcherFields = matcherFields(reflect.TypeFor[option.RawDefaultRule]())

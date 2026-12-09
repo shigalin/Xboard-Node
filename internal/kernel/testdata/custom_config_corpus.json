@@ -68,5 +68,9 @@
   {"name": "singbox/dns rules logical Rules DOMAIN reject", "kernel": "singbox", "custom": "{\"dns\": {\"servers\": [{\"type\": \"local\", \"tag\": \"l\"}], \"rules\": [{\"type\": \"logical\", \"mode\": \"or\", \"Rules\": [{\"DOMAIN\": \"a.example\"}], \"action\": \"reject\"}]}}"},
   {"name": "singbox/route logical Type DOMAIN reject", "kernel": "singbox", "custom": "{\"route\": {\"rules\": [{\"Type\": \"logical\", \"mode\": \"and\", \"rules\": [{\"DOMAIN\": \"a.example\"}, {\"port\": 443}], \"action\": \"reject\"}]}}"},
   {"name": "singbox/route default type DOMAIN reject", "kernel": "singbox", "custom": "{\"route\": {\"rules\": [{\"type\": \"default\", \"DOMAIN\": \"a.example\", \"action\": \"reject\"}]}}"},
-  {"name": "singbox/dns rules DOMAIN list reject", "kernel": "singbox", "custom": "{\"dns\": {\"servers\": [{\"type\": \"local\", \"tag\": \"l\"}], \"rules\": [{\"DOMAIN\": [\"a.example\"], \"Domain\": \"b.example\", \"action\": \"reject\"}]}}"}
+  {"name": "singbox/dns rules DOMAIN list reject", "kernel": "singbox", "custom": "{\"dns\": {\"servers\": [{\"type\": \"local\", \"tag\": \"l\"}], \"rules\": [{\"DOMAIN\": [\"a.example\"], \"Domain\": \"b.example\", \"action\": \"reject\"}]}}"},
+  {"name": "singbox/route reject with outbound", "kernel": "singbox", "custom": "{\"route\": {\"rules\": [{\"domain\": \"a.example\", \"action\": \"reject\", \"outbound\": \"block\"}]}}"},
+  {"name": "singbox/route route-options with outbound", "kernel": "singbox", "custom": "{\"route\": {\"rules\": [{\"domain\": \"a.example\", \"action\": \"route-options\", \"override_port\": 443, \"outbound\": \"direct\"}]}}"},
+  {"name": "singbox/dns reject with server", "kernel": "singbox", "custom": "{\"dns\": {\"servers\": [{\"type\": \"local\", \"tag\": \"l\"}], \"rules\": [{\"domain\": \"a.example\", \"action\": \"reject\", \"server\": \"l\"}]}}"},
+  {"name": "singbox/route Action reject", "kernel": "singbox", "custom": "{\"route\": {\"rules\": [{\"domain\": \"a.example\", \"Action\": \"reject\"}]}}"}
 ]

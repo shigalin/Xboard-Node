@@ -153,6 +153,15 @@ func TestCustomConfigMatchesGolden(t *testing.T) {
 // refusedSince7f79189 lists configs 7f79189's sing-box started that the
 // current one refuses, with the reason the difference is kept.
 var refusedSince7f79189 = map[string]string{
+	// Upstream c04cd3a61 decodes reject and route-options actions strictly,
+	// in route and dns rules: a key that is neither a matcher nor a field of
+	// the action fails the config. 7f79189's sing-box ignored such keys.
+	// Accepted; the release notes say so.
+	"singbox/route reject with outbound":        `route.rules[0].outbound: json: unknown field "outbound"`,
+	"singbox/route route-options with outbound": `route.rules[0].outbound: json: unknown field "outbound"`,
+	"singbox/dns reject with server":            `dns.rules[0].server: json: unknown field "server"`,
+	"singbox/route Action reject":               `route.rules[0].Action: json: unknown field "Action"`,
+
 	// The node prepends custom rules to "rules" only; "Rules" is copied
 	// as it is. 7f79189's sing-box decoded both lists into one slice in
 	// turn, so the first panel rule took the custom rule's matcher and
