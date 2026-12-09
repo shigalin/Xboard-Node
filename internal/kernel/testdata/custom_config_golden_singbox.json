@@ -1,0 +1,3780 @@
+{
+  "singbox/DNS": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/Route": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/dns": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/dns Rules DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "Rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "reject"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "dns": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        }
+      ],
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/dns rules DOMAIN list reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "DOMAIN": [
+              "a.example"
+            ],
+            "Domain": "b.example",
+            "action": "reject"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "dns": [
+        {
+          "domain": "b.example",
+          "action": "reject"
+        }
+      ],
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/dns rules DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "reject"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "dns": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        }
+      ],
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/dns rules DOMAIN route": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "server": "l"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: dns.rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/dns rules Domain_Suffix predefined": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "Domain_Suffix": "a.example",
+            "action": "predefined",
+            "rcode": "NXDOMAIN"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: dns.rules[0].Domain_Suffix: json: unknown field \"Domain_Suffix\""
+    ]
+  },
+  "singbox/dns rules Type logical DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "Type": "logical",
+            "action": "reject",
+            "mode": "or",
+            "rules": [
+              {
+                "DOMAIN": "a.example"
+              }
+            ]
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: dns.rules[0].rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/dns rules logical DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "action": "reject",
+            "mode": "or",
+            "rules": [
+              {
+                "DOMAIN": "a.example"
+              }
+            ],
+            "type": "logical"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: dns.rules[0].rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/dns rules logical Rules DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "Rules": [
+              {
+                "DOMAIN": "a.example"
+              }
+            ],
+            "action": "reject",
+            "mode": "or",
+            "type": "logical"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: dns.rules[0].Rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/dns rules reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "rules": [
+          {
+            "action": "reject",
+            "domain": "a.example"
+          }
+        ],
+        "servers": [
+          {
+            "tag": "l",
+            "type": "local"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "dns": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        }
+      ],
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/experimental": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "experimental": {
+        "cache_file": {
+          "enabled": false
+        }
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/inline rule_set DOMAIN": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rule_set": [
+          {
+            "rules": [
+              {
+                "DOMAIN": "a.example"
+              }
+            ],
+            "tag": "s",
+            "type": "inline"
+          }
+        ],
+        "rules": [
+          {
+            "action": "reject",
+            "rule_set": "s"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "rule_set": "s",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/none": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/outbounds direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        },
+        {
+          "tag": "direct",
+          "type": "direct"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: duplicate outbound/endpoint tag: direct"
+    ]
+  },
+  "singbox/outbounds proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        },
+        {
+          "server": "127.0.0.1",
+          "server_port": 1081,
+          "tag": "proxy",
+          "type": "socks"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/outbounds unnamed": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        },
+        {
+          "server": "127.0.0.1",
+          "server_port": 1081,
+          "type": "socks"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/panel pwarp": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "server": "127.0.0.1",
+          "server_port": 1081,
+          "tag": "pwarp",
+          "type": "socks"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/panel pwarp and custom direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "server": "127.0.0.1",
+          "server_port": 1081,
+          "tag": "pwarp",
+          "type": "socks"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        },
+        {
+          "tag": "direct",
+          "type": "direct"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: duplicate outbound/endpoint tag: direct"
+    ]
+  },
+  "singbox/route DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "reject"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route DOMAIN route": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "outbound": "direct"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: route.rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/route DOMAIN route-options": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "route-options",
+            "override_port": 443
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "route-options",
+          "override_port": 443
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route Domain_Suffix reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "Domain_Suffix": [
+              "a.example",
+              "b.example"
+            ],
+            "Port": 443,
+            "action": "reject",
+            "method": "drop"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain_suffix": [
+            "a.example",
+            "b.example"
+          ],
+          "port": 443,
+          "action": "reject",
+          "method": "drop"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route Final": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "Final": "block",
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route Rules": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "Rules": [
+          {
+            "action": "reject",
+            "domain": "a.example"
+          }
+        ],
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route auto_detect_interface": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "auto_detect_interface": true,
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route default type DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "reject",
+            "type": "default"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route domain and DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "b.example",
+            "action": "reject",
+            "domain": "a.example"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route final": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "block",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/route logical DOMAIN": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "action": "reject",
+            "mode": "or",
+            "rules": [
+              {
+                "DOMAIN": "a.example"
+              }
+            ],
+            "type": "logical"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: route.rules[0].rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/route logical Type DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "Type": "logical",
+            "action": "reject",
+            "mode": "and",
+            "rules": [
+              {
+                "DOMAIN": "a.example"
+              },
+              {
+                "port": 443
+              }
+            ]
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: route.rules[0].rules[0].DOMAIN: json: unknown field \"DOMAIN\""
+    ]
+  },
+  "singbox/route reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "action": "reject",
+            "domain": "a.example"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  },
+  "singbox/static Tag Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "Tag": "Direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "errors": [
+      "parse sing-box options: outbounds[1].Tag: json: unknown field \"Tag\""
+    ]
+  },
+  "singbox/static tag Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "Direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    },
+    "errors": [
+      "create sing-box instance: default outbound not found: direct"
+    ]
+  },
+  "singbox/static tag Proxy and custom proxy": {
+    "load_err": false,
+    "validate_err": true,
+    "kernel_err": false,
+    "errors": [
+      "validate outbound tags: kernel.custom_config.outbounds[0].tag duplicates \"proxy\" from kernel.custom_outbound[0]"
+    ]
+  },
+  "singbox/yaml route DOMAIN reject": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "listen_port": 1080,
+          "tag": "socks-in",
+          "tcp_keep_alive": "30s",
+          "tcp_keep_alive_count": 27,
+          "tcp_keep_alive_interval": "10s",
+          "type": "socks",
+          "users": [
+            {
+              "password": "aaaaaaaa-1111-2222-3333-444444444444",
+              "username": "aaaaaaaa-1111-2222-3333-444444444444"
+            },
+            {
+              "password": "bbbbbbbb-5555-6666-7777-888888888888",
+              "username": "bbbbbbbb-5555-6666-7777-888888888888"
+            }
+          ]
+        }
+      ],
+      "log": {
+        "level": "error",
+        "timestamp": true
+      },
+      "outbounds": [
+        {
+          "tag": "direct",
+          "type": "direct"
+        },
+        {
+          "tag": "block",
+          "type": "block"
+        }
+      ],
+      "route": {
+        "final": "direct",
+        "rules": [
+          {
+            "DOMAIN": "a.example",
+            "action": "reject"
+          },
+          {
+            "ip_cidr": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15"
+            ],
+            "outbound": "block"
+          },
+          {
+            "ip_cidr": [
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outbound": "block"
+          },
+          {
+            "domain_suffix": [
+              "blocked.example"
+            ],
+            "outbound": "block"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "route": [
+        {
+          "domain": "a.example",
+          "action": "reject"
+        },
+        {
+          "ip_cidr": [
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.168.0.0/16",
+            "198.18.0.0/15"
+          ],
+          "outbound": "block"
+        },
+        {
+          "ip_cidr": [
+            "fc00::/7",
+            "fe80::/10",
+            "::1"
+          ],
+          "outbound": "block"
+        },
+        {
+          "domain_suffix": "blocked.example",
+          "outbound": "block"
+        }
+      ]
+    }
+  }
+}

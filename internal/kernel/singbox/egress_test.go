@@ -89,14 +89,13 @@ func TestUserUpdatesDoNotProbeEgress(t *testing.T) {
 }
 
 // A dns section in the custom config replaces the generated one, so building
-// the config does not need the egress profile at all. Top-level keys match
-// without regard to case, as sing-box's own decoder does. CheckConfig builds
-// the config as Start and Reload do, without holding the instance lock.
+// the config does not need the egress profile at all. CheckConfig builds the
+// config as Start and Reload do, without holding the instance lock.
 func TestCustomDNSSkipsEgressProbe(t *testing.T) {
 	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
 	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: freePort(t)}
 	calls, entered := blockEgressProbe(t)
-	for _, key := range []string{"dns", "DNS", "Dns"} {
+	for _, key := range []string{"dns"} {
 		dns := map[string]any{
 			"servers": []any{map[string]any{"type": "udp", "tag": "resolver", "server": "127.0.0.1"}},
 		}

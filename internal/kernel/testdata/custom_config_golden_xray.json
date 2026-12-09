@@ -1,0 +1,3540 @@
+{
+  "xray/DNS": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "DNS": {
+        "servers": [
+          "1.1.1.1"
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/Log": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "Log": {
+        "loglevel": "debug",
+        "maskAddress": "quarter"
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/Outbounds proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "Outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "proxy"
+        }
+      ],
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/Policy stats off": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "Policy": {
+        "levels": {
+          "0": {
+            "handshake": 4,
+            "statsUserUplink": false
+          }
+        }
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/Routing": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "Routing": {
+        "rules": [
+          {
+            "domain": [
+              "a.example"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          }
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/api and stats": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "api": {
+        "services": [
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/burstObservatory": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "burstObservatory": {
+        "subjectSelector": [
+          "proxy"
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "errors": [
+      "parse xray config: infra/conf/serial: failed to parse json config \u003e infra/conf: failed to build burst observatory configuration \u003e infra/conf: BurstObservatory requires a valid pingConfig"
+    ]
+  },
+  "xray/dns": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "dns": {
+        "servers": [
+          "1.1.1.1"
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/dns+DNS": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "DNS": {
+        "servers": [
+          "8.8.8.8"
+        ]
+      },
+      "dns": {
+        "servers": [
+          "1.1.1.1"
+        ]
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/inbounds": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/log": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/none": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/outbounds Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "Direct"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/outbounds Tag proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "Tag": "proxy",
+          "protocol": "freedom"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/outbounds direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "errors": [
+      "app/proxyman/outbound: existing tag found: direct"
+    ]
+  },
+  "xray/outbounds proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "proxy"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/outbounds proxy then direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "proxy"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "errors": [
+      "app/proxyman/outbound: existing tag found: direct"
+    ]
+  },
+  "xray/panel Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          },
+          "tag": "Direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/panel pwarp": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          },
+          "tag": "pwarp"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/panel pwarp and custom direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          },
+          "tag": "pwarp"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "errors": [
+      "app/proxyman/outbound: existing tag found: direct"
+    ]
+  },
+  "xray/policy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/routing": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "domain": [
+              "a.example"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/routing Rules": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "DomainStrategy": "IPOnDemand",
+        "Rules": [
+          {
+            "domain": [
+              "a.example"
+            ],
+            "outboundTag": "direct",
+            "type": "field"
+          }
+        ],
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static Tag Block": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "Tag": "Block",
+          "protocol": "blackhole"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static Tag Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "Tag": "Direct",
+          "protocol": "freedom"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static Tag Proxy and custom proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "Tag": "Proxy",
+          "protocol": "freedom"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "proxy"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static Tag Proxy and panel proxy": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          },
+          "tag": "proxy"
+        },
+        {
+          "Tag": "Proxy",
+          "protocol": "freedom"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static Tag direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": true,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "Tag": "direct",
+          "protocol": "freedom"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    },
+    "errors": [
+      "app/proxyman/outbound: existing tag found: direct"
+    ]
+  },
+  "xray/static tag Direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "Direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/static tag Proxy and custom proxy": {
+    "load_err": false,
+    "validate_err": true,
+    "kernel_err": false,
+    "errors": [
+      "validate outbound tags: kernel.custom_config.outbounds[0].tag duplicates \"proxy\" from kernel.custom_outbound[0]"
+    ]
+  },
+  "xray/static tag direct": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/yaml Log": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "Log": {
+        "loglevel": "debug"
+      },
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  },
+  "xray/yaml routing and outbounds": {
+    "load_err": false,
+    "validate_err": false,
+    "kernel_err": false,
+    "config": {
+      "inbounds": [
+        {
+          "listen": "::",
+          "port": 443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "email": "user@1",
+                "id": "279d4f89-3a2c-488d-a67c-2d39a72acdde"
+              },
+              {
+                "email": "user@5",
+                "id": "4d5965c8-a60c-452a-a943-af83ec0bb0db"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "sockopt": {
+              "tcpKeepAliveIdle": 30,
+              "tcpKeepAliveInterval": 10,
+              "tcpUserTimeout": 300000
+            }
+          },
+          "tag": "vless-in"
+        }
+      ],
+      "log": {
+        "access": "",
+        "error": "",
+        "loglevel": "warning"
+      },
+      "outbounds": [
+        {
+          "protocol": "freedom",
+          "tag": "direct"
+        },
+        {
+          "protocol": "freedom",
+          "settings": {
+            "firewall": [
+              {
+                "action": "block",
+                "delay": 0,
+                "logLevel": "none"
+              }
+            ]
+          },
+          "tag": "block"
+        },
+        {
+          "protocol": "freedom",
+          "tag": "proxy"
+        }
+      ],
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserDownlink": true,
+            "statsUserUplink": true
+          }
+        },
+        "system": {
+          "statsInboundDownlink": true,
+          "statsInboundUplink": true,
+          "statsOutboundDownlink": true,
+          "statsOutboundUplink": true
+        }
+      },
+      "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+          {
+            "domain": [
+              "b.example"
+            ],
+            "outboundTag": "proxy",
+            "type": "field"
+          },
+          {
+            "ip": [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "fc00::/7",
+              "fe80::/10",
+              "::1/128"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          },
+          {
+            "domain": [
+              "domain:blocked.example"
+            ],
+            "outboundTag": "block",
+            "type": "field"
+          }
+        ]
+      },
+      "stats": {}
+    }
+  }
+}

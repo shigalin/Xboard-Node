@@ -32,15 +32,29 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert, egress func() kernel.EgressProfile) M {
 	nc = kernel.WithRealityTarget(nc, kcfg.RealityTargets)
 	var outbounds []M
+	tags := make(map[string]bool)
 
 	// Panel-defined custom outbounds (structured, converted to sing-box native)
 	for _, co := range nc.CustomOutbounds {
 		outbounds = append(outbounds, outboundConfigToSingbox(co))
+		tags[strings.ToLower(co.Tag)] = true
 	}
 
 	// Static outbounds from local config file
 	for _, co := range kcfg.CustomOutbound {
+		tag, _ := co["tag"].(string)
+		if tag != "" {
+			tags[strings.ToLower(tag)] = true
+		}
 		outbounds = append(outbounds, M(co))
+	}
+
+	// Add default outbounds only if not already defined
+	if !tags["direct"] {
+		outbounds = append([]M{{"type": "direct", "tag": "direct"}}, outbounds...)
+	}
+	if !tags["block"] {
+		outbounds = append(outbounds, M{"type": "block", "tag": "block"})
 	}
 
 	cfg := M{
@@ -71,9 +85,6 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	mergeCustomSingbox(cfg, kcfg)
-	endpoints, _ := cfg["endpoints"].([]M)
-	cfg["outbounds"] = kernel.WithDefaultOutbounds(cfg["outbounds"].([]M), endpoints, len(outbounds),
-		M{"type": "direct", "tag": "direct"}, M{"type": "block", "tag": "block"})
 	if _, custom := cfg["dns"]; !custom {
 		dnsStrategy := "prefer_ipv4"
 		if egress().PreferIPv6() {
@@ -425,16 +436,15 @@ func mergeCustomSingboxRoute(cfg M, customRoute map[string]any) {
 		cfg["route"] = route
 	}
 
-	// Fields match by model.CustomConfigKey, as sing-box's decoder matches them.
 	// rules — custom rules prepended (so they match before panel rules)
-	if v, ok := model.CustomConfigValue(customRoute, "rules", true); ok {
+	if v, ok := customRoute["rules"]; ok {
 		if existing, ok := route["rules"].([]M); ok {
 			route["rules"] = kernel.MergePrependList(existing, v)
 		}
 	}
 
 	// rule_set — custom rule_sets appended
-	if v, ok := model.CustomConfigValue(customRoute, "rule_set", true); ok {
+	if v, ok := customRoute["rule_set"]; ok {
 		if existing, ok := route["rule_set"].([]M); ok {
 			route["rule_set"] = kernel.MergeAppendList(existing, v)
 		} else {
@@ -442,9 +452,13 @@ func mergeCustomSingboxRoute(cfg M, customRoute map[string]any) {
 		}
 	}
 
-	// final, auto_detect_interface, default_interface, etc. — custom
-	// overrides. Every spelling is kept, so sing-box picks among them.
-	kernel.OverrideCustomFields(route, customRoute, "rules", "rule_set")
+	// final, auto_detect_interface, default_interface, etc. — custom overrides
+	for k, v := range customRoute {
+		if k == "rules" || k == "rule_set" {
+			continue
+		}
+		route[k] = v
+	}
 }
 
 // warnedAutoDetectIgnored holds the default_interface names already warned

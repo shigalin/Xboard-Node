@@ -211,7 +211,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 
 func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert, egress func() kernel.EgressProfile) (*box.Box, configKeys, error) {
 	cfgMap := buildConfigWith(s.cfg, spec, users, tls, egress)
-	normalizeRouteMatcherKeys(ctx, cfgMap)
+	canonicalizeRuleKeys(ctx, cfgMap)
 	data, err := json.Marshal(cfgMap)
 	if err != nil {
 		return nil, configKeys{}, fmt.Errorf("marshal config: %w", err)
@@ -493,7 +493,7 @@ func releaseInboundListeners(ctx context.Context) []*trackedSnellInbound {
 // box's context. Requires s.mu.
 func (s *SingBox) parseOptionsLocked(spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert, egress func() kernel.EgressProfile) (M, option.Options, error) {
 	cfgMap := buildConfigWith(s.cfg, spec, users, tls, egress)
-	normalizeRouteMatcherKeys(s.ctx, cfgMap)
+	canonicalizeRuleKeys(s.ctx, cfgMap)
 	data, err := json.Marshal(cfgMap)
 	if err != nil {
 		return nil, option.Options{}, fmt.Errorf("marshal config: %w", err)

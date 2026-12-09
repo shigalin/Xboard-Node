@@ -193,9 +193,18 @@ func TestSystemDialer_PureIPv6PrefersIPv6(t *testing.T) {
 		fallbackDelay: time.Hour,
 	}
 
-	conn, err := d.Dial(context.Background(), nil, xnet.TCPDestination(xnet.DomainAddress("v6only-host.example"), 443), nil)
+	// The hour-long fallback delay would hold Dial if the IPv6 lane did not
+	// start first; the deadline turns that into a failure.
+	const limit = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	conn, err := d.Dial(ctx, nil, xnet.TCPDestination(xnet.DomainAddress("v6only-host.example"), 443), nil)
 	if err != nil {
-		t.Fatalf("Dial failed: %v", err)
+		t.Fatalf("Dial did not connect within %v: %v (dialed %v)", limit, err, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(attempted)
+		}())
 	}
 	_ = conn.Close()
 	mu.Lock()

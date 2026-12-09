@@ -72,9 +72,6 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 	if err := validateCustomConfigKernel(kcfg.CustomConfig, customConfig, kernelType); err != nil {
 		return err
 	}
-	if customConfig, err = NormalizeCustomConfigKeys(kcfg.CustomConfig, customConfig); err != nil {
-		return err
-	}
 	additionalOutboundSources := collectAdditionalOutboundTagSources(customConfig, kcfg.CustomOutbound)
 	if err := validateOutboundTagCollisions(n.CustomOutbounds, additionalOutboundSources); err != nil {
 		return fmt.Errorf("validate outbound tags: %w", err)
