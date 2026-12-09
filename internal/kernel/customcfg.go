@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -55,6 +56,50 @@ func OverrideCustomFields(section, custom map[string]any, skip ...string) {
 			section[key] = value
 		}
 	}
+}
+
+// WithDefaultOutbounds supplies the exact tags used by generated routes. The
+// first panelAndStaticCount entries came from the panel or kernel.custom_outbound.
+// Preserve the old order and numeric tags assigned to unnamed outbounds.
+// Defaults previously suppressed by a mixed-case tag go after existing entries.
+func WithDefaultOutbounds(outbounds, endpoints []map[string]any, panelAndStaticCount int, direct, block map[string]any) []map[string]any {
+	var hasDirect, hasBlock, legacyDirect, legacyBlock bool
+	for i, outbound := range outbounds {
+		value, _ := model.CustomConfigValue(outbound, "tag", false)
+		tag, _ := value.(string)
+		hasDirect = hasDirect || tag == "direct"
+		hasBlock = hasBlock || tag == "block"
+		if i < panelAndStaticCount {
+			legacyDirect = legacyDirect || strings.ToLower(tag) == "direct"
+			legacyBlock = legacyBlock || strings.ToLower(tag) == "block"
+		}
+	}
+	for _, endpoint := range endpoints {
+		// sing-box resolves endpoint tags through the same outbound manager.
+		tag, _ := endpoint["tag"].(string)
+		hasDirect = hasDirect || tag == "direct"
+		hasBlock = hasBlock || tag == "block"
+	}
+	if !hasBlock && !legacyBlock {
+		blockIndex := panelAndStaticCount
+		if hasDirect && !legacyDirect {
+			// A native direct replaces the previous generated direct.
+			// Keep the configured outbound ahead of a synthesized block.
+			blockIndex = len(outbounds)
+		}
+		outbounds = slices.Insert(outbounds, blockIndex, block)
+	}
+	if !hasDirect {
+		if legacyDirect {
+			outbounds = append(outbounds, direct)
+		} else {
+			outbounds = append([]map[string]any{direct}, outbounds...)
+		}
+	}
+	if !hasBlock && legacyBlock {
+		outbounds = append(outbounds, block)
+	}
+	return outbounds
 }
 
 // LoadCustomConfig reads a custom config file (JSON or YAML) and returns it

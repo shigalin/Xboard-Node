@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -728,28 +729,10 @@ func TestSystemDialer_ForwardsSourceAndSockoptToEveryAttempt(t *testing.T) {
 	}
 }
 
-// Dials order families by kernel.EgressForDial, which never waits. They must
-// not call kernel.DetectEgress, which may wait for the first probe of the
-// process to build configs. This catches a dialer that reads the variable at
-// dial time, not one that captured its value when the package initialized.
+// The default dialer must bind the nonblocking egress read at initialization.
+// Replacing DetectEgress after init cannot reveal a dialer that captured it.
 func TestDefaultSystemDialerDoesNotWaitForEgressProbe(t *testing.T) {
-	orig := kernel.DetectEgress
-	release := make(chan struct{})
-	t.Cleanup(func() { kernel.DetectEgress = orig })
-	t.Cleanup(func() { close(release) })
-	kernel.DetectEgress = func() kernel.EgressProfile {
-		<-release
-		return kernel.EgressProfile{}
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defaultSystemDialer.detectEgress()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the default dialer waited for the egress probe")
+	if reflect.ValueOf(defaultSystemDialer.detectEgress).Pointer() != reflect.ValueOf(kernel.EgressForDial).Pointer() {
+		t.Fatal("default dialer must use the nonblocking kernel.EgressForDial")
 	}
 }

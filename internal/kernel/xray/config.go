@@ -2,6 +2,7 @@ package xray
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	xrayconf "github.com/xtls/xray-core/infra/conf"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -23,41 +26,15 @@ type M = map[string]interface{}
 func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert) M {
 	nc = kernel.WithRealityTarget(nc, kcfg.RealityTargets)
 	var outbounds []M
-	tags := make(map[string]bool)
 
 	// Panel-defined custom outbounds (structured, converted to Xray native)
 	for _, co := range nc.CustomOutbounds {
 		outbounds = append(outbounds, outboundConfigToXray(co))
-		tags[strings.ToLower(co.Tag)] = true
 	}
 
 	// Static outbounds from local config file
 	for _, co := range kcfg.CustomOutbound {
-		value, _ := model.CustomConfigValue(co, "tag", false)
-		tag, _ := value.(string)
-		if tag != "" {
-			tags[strings.ToLower(tag)] = true
-		}
 		outbounds = append(outbounds, M(co))
-	}
-
-	// Add default outbounds only if not already defined (Issue #1: Panel priority)
-	if !tags["direct"] {
-		outbounds = append([]M{{"protocol": "freedom", "tag": "direct"}}, outbounds...)
-	}
-	if !tags["block"] {
-		// block is often added after direct but before others for safety
-		outbounds = append(outbounds, M{
-			"protocol": "freedom",
-			"tag":      "block",
-			"settings": M{
-				"firewall": []M{{
-					"action":   "block",
-					"delay":    0,
-					"logLevel": "none",
-				}},
-			},
-		})
 	}
 
 	cfg := M{
@@ -97,6 +74,19 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 	cfg["routing"] = buildRouting(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
 
 	mergeCustomXray(cfg, kcfg)
+	cfg["outbounds"] = kernel.WithDefaultOutbounds(cfg["outbounds"].([]M), nil, len(outbounds),
+		M{"protocol": "freedom", "tag": "direct"},
+		M{
+			"protocol": "freedom",
+			"tag":      "block",
+			"settings": M{
+				"firewall": []M{{
+					"action":   "block",
+					"delay":    0,
+					"logLevel": "none",
+				}},
+			},
+		})
 	return cfg
 }
 
@@ -134,7 +124,7 @@ func mergeRouteList(a, b []map[string]any) []map[string]any {
 //   - dns: custom replaces auto-generated
 //   - outbounds: custom entries appended
 //   - routing.rules: custom rules prepended (matched first)
-//   - log, policy: custom fields added; generated fields win (mergeKeep)
+//   - log, policy: read as Xray reads them; generated fields win
 //   - inbounds, stats: NOT merged (panel-managed, authoritative)
 //   - other keys (api, transport, ...): custom sets them
 func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
@@ -169,13 +159,21 @@ func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
 	// log, policy — the node relies on its own log settings and on the
 	// policy stats switches for traffic accounting, so those win. Custom
 	// fields the node does not set, such as log.maskAddress or policy
-	// timeouts, are added.
-	for _, key := range []string{"log", "policy"} {
-		if v, ok := custom[key].(map[string]any); ok {
-			if generated, ok := cfg[key].(M); ok {
-				mergeKeep(generated, v)
-			}
+	// timeouts, take effect.
+	for key, merge := range map[string]func(M, any) (M, error){"log": mergeXrayLog, "policy": mergeXrayPolicy} {
+		v, ok := custom[key]
+		if !ok {
+			continue
 		}
+		generated, _ := cfg[key].(M)
+		merged, err := merge(generated, v)
+		if err != nil {
+			// Xray cannot read the section either; hand it over as it is so
+			// Xray rejects the config instead of the node dropping the section.
+			cfg[key] = v
+			continue
+		}
+		cfg[key] = merged
 	}
 
 	// other top-level keys (api, transport, etc.) — custom overrides,
@@ -191,27 +189,73 @@ func mergeCustomXray(cfg M, kcfg config.KernelConfig) {
 	}
 }
 
-// mergeKeep adds the fields of src that dst lacks, recursing into objects
-// both have. A field dst has keeps its value. Field names match by
-// model.CustomConfigKey, as Xray's decoder matches them, so a custom spelling
-// cannot reach a generated field by a different case.
-func mergeKeep(dst, src map[string]any) {
-	names := make(map[string]string, len(dst))
-	for key := range dst {
-		names[model.CustomConfigKey(key)] = key
+// mergeXrayLog returns the log section Xray would read from the custom one,
+// with the fields the node sets taking their generated values. It decodes
+// with Xray's own conf.LogConfig, so spellings, duplicates and nulls resolve
+// exactly as Xray resolves them.
+func mergeXrayLog(generated M, custom any) (M, error) {
+	var out xrayconf.LogConfig
+	if err := recode(custom, &out); err != nil {
+		return nil, err
 	}
-	for key, value := range src {
-		existing, ok := names[model.CustomConfigKey(key)]
-		if !ok {
-			dst[key] = value
-			continue
+	// Decoding into the same struct sets only the fields generated has.
+	if err := recode(generated, &out); err != nil {
+		return nil, err
+	}
+	var merged M
+	err := recode(&out, &merged)
+	return merged, err
+}
+
+// mergeXrayPolicy returns the policy section Xray would read from the custom
+// one, with the fields the node sets, the stats switches it counts traffic
+// with, taking their generated values level by level. It decodes with
+// Xray's own conf.PolicyConfig, so level numbers ("0", "00"), spellings,
+// duplicates and nulls resolve exactly as Xray resolves them.
+func mergeXrayPolicy(generated M, custom any) (M, error) {
+	var out xrayconf.PolicyConfig
+	if err := recode(custom, &out); err != nil {
+		return nil, err
+	}
+	var gen struct {
+		Levels map[uint32]json.RawMessage `json:"levels"`
+		System json.RawMessage            `json:"system"`
+	}
+	if err := recode(generated, &gen); err != nil {
+		return nil, err
+	}
+	for level, raw := range gen.Levels {
+		if out.Levels == nil {
+			out.Levels = make(map[uint32]*xrayconf.Policy)
 		}
-		dstMap, dstIsMap := dst[existing].(map[string]any)
-		srcMap, srcIsMap := value.(map[string]any)
-		if dstIsMap && srcIsMap {
-			mergeKeep(dstMap, srcMap)
+		if out.Levels[level] == nil {
+			out.Levels[level] = new(xrayconf.Policy)
+		}
+		if err := json.Unmarshal(raw, out.Levels[level]); err != nil {
+			return nil, err
 		}
 	}
+	if gen.System != nil {
+		if out.System == nil {
+			out.System = new(xrayconf.SystemPolicy)
+		}
+		if err := json.Unmarshal(gen.System, out.System); err != nil {
+			return nil, err
+		}
+	}
+	var merged M
+	err := recode(&out, &merged)
+	return merged, err
+}
+
+// recode encodes v as JSON, as the node hands the config to Xray, and
+// decodes it into out.
+func recode(v, out any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, out)
 }
 
 func mergeCustomXrayRouting(cfg M, customRouting map[string]any) {

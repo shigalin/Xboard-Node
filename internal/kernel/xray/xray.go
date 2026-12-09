@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	applog "github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -186,13 +187,18 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	xrayCreationMu.Lock()
 	inst, err := xrayCore.New(pbConfig)
 	ld := globalLimitDispatcher.Load()
+	if err != nil {
+		restoreXrayLoggerLocked()
+	} else if logger, ok := inst.GetFeature((*applog.Instance)(nil)).(*applog.Instance); ok {
+		xrayLoggers = append(xrayLoggers, logger)
+	}
 	xrayCreationMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("create xray: %w", err)
 	}
 	if sniRouter != nil {
 		if err := inst.AddFeature(sniRouter); err != nil {
-			inst.Close()
+			closeXrayInstance(inst)
 			return fmt.Errorf("attach REALITY SNI router: %w", err)
 		}
 		routerRegistered = true
@@ -210,7 +216,7 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 
 	// ── Phase 3: Start new (no lock, potentially slow) ──────────────────
 	if err := startWithTimeout(inst, startTimeout); err != nil {
-		inst.Close()
+		closeXrayInstance(inst)
 		return err
 	}
 
@@ -880,7 +886,7 @@ func startWithTimeout(inst *xrayCore.Instance, timeout time.Duration) error {
 		}
 		return nil
 	case <-time.After(timeout):
-		go inst.Close()
+		go closeXrayInstance(inst)
 		return fmt.Errorf("start xray: timeout after %v", timeout)
 	}
 }
@@ -930,7 +936,7 @@ func (x *Xray) closeOld(inst *xrayCore.Instance, ld *LimitDispatcher) {
 			drainConns(ld, 5*time.Minute, state.stop)
 		}
 		// 2. Hard close
-		inst.Close()
+		closeXrayInstance(inst)
 		if ld != nil {
 			ld.ResetConns()
 		}
@@ -1137,7 +1143,6 @@ func (x *Xray) configureDispatcher(ld *LimitDispatcher, users []model.UserSpec) 
 	ld.UpdateLimits(emailToUID, deviceLimits, nil)
 }
 
-// xrayCreationMu serialises xrayCore.New() + globalLimitDispatcher capture
-// so that concurrent Xray instances in multi-node mode each capture their
-// own LimitDispatcher.
+// xrayCreationMu serializes core construction, dispatcher capture and
+// changes to the process-global core logger.
 var xrayCreationMu sync.Mutex

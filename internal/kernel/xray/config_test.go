@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/app/router"
 	xlog "github.com/xtls/xray-core/common/log"
 	xraytls "github.com/xtls/xray-core/transport/internet/tls"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -986,5 +988,144 @@ func TestMergeCustomXray_NestedKeysIgnoreCase(t *testing.T) {
 	}
 	if direct != 1 {
 		t.Errorf("outbounds tagged direct = %d, want 1", direct)
+	}
+}
+
+// xrayPolicyOf parses a config through Xray's loader and returns its policy.
+func xrayPolicyOf(t *testing.T, raw M) *apppolicy.Config {
+	t.Helper()
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	for _, app := range cfg.App {
+		inst, err := app.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := inst.(*apppolicy.Config); ok {
+			return p
+		}
+	}
+	t.Fatal("parsed config has no policy")
+	return nil
+}
+
+// The custom policy takes effect as Xray reads it on its own: level numbers
+// by value ("00" is level 0), duplicate spellings and nulls as Xray resolves
+// them, the same every time. The stats switches the node counts traffic with
+// stay on whatever the custom policy says.
+func TestMergeCustomXray_PolicyAsXrayReadsIt(t *testing.T) {
+	cases := map[string]map[string]any{
+		"level 00":       {"levels": map[string]any{"00": map[string]any{"handshake": 7, "statsUserUplink": false}}},
+		"level 0 and 00": {"levels": map[string]any{"0": map[string]any{"handshake": 5}, "00": map[string]any{"handshake": 7, "statsUserDownlink": false}}},
+		"two spellings":  {"Levels": map[string]any{"1": map[string]any{"handshake": 7}}, "levels": map[string]any{"1": map[string]any{"handshake": 9}, "0": map[string]any{"connIdle": 30}}},
+		"null levels":    {"levels": nil, "System": map[string]any{"statsOutboundUplink": false}},
+		"null level":     {"levels": map[string]any{"0": nil, "1": map[string]any{"handshake": 3}}},
+		"system":         {"system": map[string]any{"statsInboundUplink": false}, "SYSTEM": map[string]any{"statsOutboundDownlink": false}},
+	}
+	for name, custom := range cases {
+		t.Run(name, func(t *testing.T) {
+			// What Xray reads from the custom policy alone.
+			alone, err := parseConfig(M{"policy": custom})
+			if err != nil {
+				t.Fatalf("Xray rejects the custom policy alone: %v", err)
+			}
+			var want *apppolicy.Config
+			for _, app := range alone.App {
+				if inst, _ := app.GetInstance(); inst != nil {
+					if p, ok := inst.(*apppolicy.Config); ok {
+						want = p
+					}
+				}
+			}
+			kcfg := testKernelCfg
+			kcfg.CustomConfigData = map[string]any{"policy": custom}
+			spec := testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443})
+			first := xrayPolicyOf(t, buildConfig(kcfg, spec, testUsers, kernel.TLSCert{}))
+			for range 30 {
+				if got := xrayPolicyOf(t, buildConfig(kcfg, spec, testUsers, kernel.TLSCert{})); !proto.Equal(got, first) {
+					t.Fatalf("the same custom policy gave %v, then %v", first, got)
+				}
+			}
+			if s := first.Level[0].GetStats(); !s.GetUserUplink() || !s.GetUserDownlink() {
+				t.Errorf("level 0 stats = %v, want both user switches on", s)
+			}
+			if s := first.GetSystem().GetStats(); !s.GetInboundUplink() || !s.GetInboundDownlink() || !s.GetOutboundUplink() || !s.GetOutboundDownlink() {
+				t.Errorf("system stats = %v, want all switches on", s)
+			}
+			for level, policy := range want.GetLevel() {
+				if got := first.Level[level].GetTimeout(); !proto.Equal(got, policy.GetTimeout()) {
+					t.Errorf("level %d timeout = %v, want %v as Xray reads the custom policy", level, got, policy.GetTimeout())
+				}
+			}
+		})
+	}
+}
+
+// A custom policy or log Xray cannot read is not dropped: the config is
+// rejected, as Xray would reject it.
+func TestMergeCustomXray_UnreadableSectionIsRejected(t *testing.T) {
+	for name, custom := range map[string]map[string]any{
+		"level number": {"policy": map[string]any{"levels": map[string]any{"first": map[string]any{}}}},
+		"field type":   {"policy": map[string]any{"levels": map[string]any{"0": map[string]any{"handshake": "slow"}}}},
+		"log type":     {"log": map[string]any{"maskAddress": 3}},
+		"section type": {"Log": "quiet"},
+	} {
+		kcfg := testKernelCfg
+		kcfg.CustomConfigData = custom
+		if _, err := parseConfig(buildConfig(kcfg, testNodeSpec(&panel.NodeConfig{Protocol: "vless", ServerPort: 443}), testUsers, kernel.TLSCert{})); err == nil {
+			t.Errorf("%s: config accepted, want Xray to reject it", name)
+		}
+	}
+}
+
+// Generated routes need exact tags. A mixed-case direct tag must still keep
+// the configured first outbound as Xray's fallback.
+func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		panelTag string
+		raw      map[string]any
+		native   map[string]any
+		want     []string
+	}{
+		"Tag Direct":    {raw: M{"Tag": "Direct", "protocol": "freedom"}, want: []string{"Direct", "block", "direct"}},
+		"tag Direct":    {raw: M{"tag": "Direct", "protocol": "freedom"}, want: []string{"Direct", "block", "direct"}},
+		"tag direct":    {raw: M{"tag": "direct", "protocol": "freedom"}, want: []string{"direct", "block"}},
+		"panel Direct":  {panelTag: "Direct", want: []string{"Direct", "block", "direct"}},
+		"panel BLOCK":   {panelTag: "BLOCK", want: []string{"direct", "BLOCK", "block"}},
+		"panel block":   {panelTag: "block", want: []string{"direct", "block"}},
+		"native direct": {native: M{"tag": "direct", "protocol": "freedom"}, want: []string{"direct", "block"}},
+		"native block":  {native: M{"tag": "block", "protocol": "blackhole"}, want: []string{"direct", "block"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kcfg := testKernelCfg
+			if tc.raw != nil {
+				kcfg.CustomOutbound = []map[string]any{tc.raw}
+			}
+			if tc.native != nil {
+				kcfg.CustomConfigData = M{"outbounds": []any{tc.native}}
+			}
+			node := &panel.NodeConfig{Protocol: "vless", ServerPort: 443}
+			if tc.panelTag != "" {
+				node.CustomOutbounds = []panel.OutboundConfig{{Tag: tc.panelTag, Protocol: "socks",
+					Settings: M{"servers": []any{M{"address": "127.0.0.1", "port": 1081}}}}}
+			}
+			spec, err := model.NodeSpecFromPanelValidated(node, kcfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := parseConfig(buildConfig(kcfg, spec, testUsers, kernel.TLSCert{}))
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			var got []string
+			for _, ob := range cfg.Outbound {
+				got = append(got, ob.Tag)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("outbounds = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

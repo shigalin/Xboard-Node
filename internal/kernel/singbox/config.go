@@ -32,30 +32,15 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TLSCert, egress func() kernel.EgressProfile) M {
 	nc = kernel.WithRealityTarget(nc, kcfg.RealityTargets)
 	var outbounds []M
-	tags := make(map[string]bool)
 
 	// Panel-defined custom outbounds (structured, converted to sing-box native)
 	for _, co := range nc.CustomOutbounds {
 		outbounds = append(outbounds, outboundConfigToSingbox(co))
-		tags[strings.ToLower(co.Tag)] = true
 	}
 
 	// Static outbounds from local config file
 	for _, co := range kcfg.CustomOutbound {
-		value, _ := model.CustomConfigValue(co, "tag", false)
-		tag, _ := value.(string)
-		if tag != "" {
-			tags[strings.ToLower(tag)] = true
-		}
 		outbounds = append(outbounds, M(co))
-	}
-
-	// Add default outbounds only if not already defined
-	if !tags["direct"] {
-		outbounds = append([]M{{"type": "direct", "tag": "direct"}}, outbounds...)
-	}
-	if !tags["block"] {
-		outbounds = append(outbounds, M{"type": "block", "tag": "block"})
 	}
 
 	cfg := M{
@@ -86,6 +71,9 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	mergeCustomSingbox(cfg, kcfg)
+	endpoints, _ := cfg["endpoints"].([]M)
+	cfg["outbounds"] = kernel.WithDefaultOutbounds(cfg["outbounds"].([]M), endpoints, len(outbounds),
+		M{"type": "direct", "tag": "direct"}, M{"type": "block", "tag": "block"})
 	if _, custom := cfg["dns"]; !custom {
 		dnsStrategy := "prefer_ipv4"
 		if egress().PreferIPv6() {
