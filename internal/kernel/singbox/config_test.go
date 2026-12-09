@@ -1443,3 +1443,37 @@ func TestMergeCustomSingbox_RouteMatcherKeyCase(t *testing.T) {
 		}
 	})
 }
+
+func TestMergeCustomSingbox_DuplicateMatcherListKeepsDecodedElements(t *testing.T) {
+	ctx := boxContext(t.Context())
+	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: 1080}
+	kcfg := config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+		CustomConfigData: M{"route": M{"rules": []any{
+			M{"PORT": []any{443}, "port": []any{nil}, "action": "reject"},
+			M{"DOMAIN": []any{"keep.example", "old.example"}, "domain": []any{nil, "new.example"}, "action": "reject"},
+		}}}}
+	s := New(kcfg)
+	if err := s.CheckConfig(spec, testUsers, kernel.TLSCert{}); err != nil {
+		t.Error(err)
+	}
+	s.ctx = ctx
+	_, opts, err := s.parseOptionsLocked(spec, testUsers, kernel.TLSCert{}, kernel.DetectEgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opts.Route.Rules[0].DefaultOptions.Port; !slices.Equal(got, []uint16{443}) {
+		t.Errorf("decoded ports = %v, want [443]", got)
+	}
+	if got := opts.Route.Rules[1].DefaultOptions.Domain; !slices.Equal(got, []string{"keep.example", "new.example"}) {
+		t.Errorf("decoded domains = %v, want [keep.example new.example]", got)
+	}
+
+	// A pointer element is cleared by null. Preserve the array shape so the
+	// native matcher still rejects the nil prefix instead of losing the match.
+	kcfg.CustomConfigData = M{"route": M{"rules": []any{
+		M{"IP_CIDR": []any{"192.0.2.0/24"}, "ip_cidr": []any{nil}, "action": "reject"},
+	}}}
+	if err := New(kcfg).CheckConfig(spec, testUsers, kernel.TLSCert{}); err == nil {
+		t.Error("a nil prefix was discarded before native matcher validation")
+	}
+}

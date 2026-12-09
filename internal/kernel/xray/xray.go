@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	applog "github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -188,9 +187,9 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	inst, err := xrayCore.New(pbConfig)
 	ld := globalLimitDispatcher.Load()
 	if err != nil {
-		restoreXrayLoggerLocked()
-	} else if logger, ok := inst.GetFeature((*applog.Instance)(nil)).(*applog.Instance); ok {
-		xrayLoggers = append(xrayLoggers, logger)
+		finishXrayLoggerConstruction(nil)
+	} else {
+		finishXrayLoggerConstruction(inst)
 	}
 	xrayCreationMu.Unlock()
 	if err != nil {
@@ -1143,6 +1142,5 @@ func (x *Xray) configureDispatcher(ld *LimitDispatcher, users []model.UserSpec) 
 	ld.UpdateLimits(emailToUID, deviceLimits, nil)
 }
 
-// xrayCreationMu serializes core construction, dispatcher capture and
-// changes to the process-global core logger.
+// xrayCreationMu serializes core construction and dispatcher capture.
 var xrayCreationMu sync.Mutex

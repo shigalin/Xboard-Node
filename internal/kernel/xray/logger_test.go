@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -67,7 +68,24 @@ func TestXrayRestoresRunningLoggerAfterStop(t *testing.T) {
 	if firstSink.records.Load() != 1 || secondSink.records.Load() != 1 {
 		t.Fatal("the newest instance did not take over logging")
 	}
-	second.Stop()
+	// Another node can hold the creation lock throughout a slow core.New.
+	xrayCreationMu.Lock()
+	stopped := make(chan struct{})
+	go func() {
+		second.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Error("stopping an existing instance waited for another core's creation lock")
+	}
+	xrayCreationMu.Unlock()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second instance did not stop after releasing the creation lock")
+	}
 	if !first.IsRunning() {
 		t.Fatal("stopping the second instance stopped the first")
 	}

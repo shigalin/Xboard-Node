@@ -13,17 +13,14 @@ import (
 	singJSON "github.com/sagernet/sing/common/json"
 )
 
-var routeMatcherFields = func() map[string]bool {
+var routeMatcherFields = func() map[string]int {
 	matcher := reflect.TypeFor[option.RawDefaultRule]()
-	fields := make(map[string]bool, matcher.NumField())
+	fields := make(map[string]int, matcher.NumField())
 	for i := range matcher.NumField() {
 		field := matcher.Field(i)
 		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if key != "" && key != "-" {
-			// Pointer fields are TypedMaps: a new map replaces the previous
-			// map and null clears it. Scalars and sing-box Listable matchers
-			// keep their previous value when decoded from null.
-			fields[key] = field.Type.Kind() == reflect.Pointer
+			fields[key] = i
 		}
 	}
 	return fields
@@ -90,7 +87,7 @@ func normalizeRouteRule(ctx context.Context, rule M) M {
 	if len(aliases) == 0 {
 		return rule
 	}
-	var validated bool
+	var matcher *option.RawDefaultRule
 	normalized := maps.Clone(rule)
 	for canonical, spellings := range aliases {
 		if _, exists := rule[canonical]; !exists && len(spellings) == 1 {
@@ -98,18 +95,32 @@ func normalizeRouteRule(ctx context.Context, rule M) M {
 			// value for the native decoder to validate.
 			normalized[canonical] = rule[spellings[0]]
 		} else {
-			if !validated {
+			if matcher == nil {
 				data, err := json.Marshal(rule)
 				if err != nil {
 					return rule
 				}
-				var matcher option.RawDefaultRule
-				if err := singJSON.UnmarshalContext(ctx, data, &matcher); err != nil {
+				matcher = new(option.RawDefaultRule)
+				if err := singJSON.UnmarshalContext(ctx, data, matcher); err != nil {
 					return rule
 				}
-				validated = true
 			}
-			normalized[canonical], _ = model.CustomConfigValue(rule, canonical, routeMatcherFields[canonical])
+			field := reflect.ValueOf(matcher).Elem().Field(routeMatcherFields[canonical])
+			if field.Kind() == reflect.Slice {
+				// Decoding a later array can keep previous elements at null
+				// positions. Serialize the decoded slice without Listable's
+				// singleton compaction so even [null] keeps its array shape.
+				list := field.Convert(reflect.SliceOf(field.Type().Elem()))
+				data, err := singJSON.MarshalContext(ctx, list.Interface())
+				if err != nil {
+					return rule
+				}
+				normalized[canonical] = json.RawMessage(data)
+			} else {
+				// Scalars ignore null. Pointer fields are TypedMaps, which
+				// replace their contents on decode and are cleared by null.
+				normalized[canonical], _ = model.CustomConfigValue(rule, canonical, field.Kind() == reflect.Pointer)
+			}
 		}
 		for _, spelling := range spellings {
 			delete(normalized, spelling)
