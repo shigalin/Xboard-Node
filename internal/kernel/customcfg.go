@@ -74,8 +74,11 @@ func WithDefaultOutbounds(outbounds, endpoints []map[string]any, panelAndStaticC
 		hasDirect = hasDirect || tag == "direct"
 		hasBlock = hasBlock || tag == "block"
 		if i < panelAndStaticCount {
-			legacyDirect = legacyDirect || strings.ToLower(tag) == "direct"
-			legacyBlock = legacyBlock || strings.ToLower(tag) == "block"
+			// 7f79189 read only the exact "tag" key here. Configs it
+			// accepted keep their order and default outbound.
+			legacyTag, _ := outbound["tag"].(string)
+			legacyDirect = legacyDirect || strings.ToLower(legacyTag) == "direct"
+			legacyBlock = legacyBlock || strings.ToLower(legacyTag) == "block"
 		}
 	}
 	for _, endpoint := range endpoints {

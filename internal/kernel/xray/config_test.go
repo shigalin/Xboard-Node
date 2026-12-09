@@ -1090,7 +1090,11 @@ func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
 		natives  []any
 		want     []string
 	}{
-		"Tag Direct":    {raw: M{"Tag": "Direct", "protocol": "freedom"}, want: []string{"Direct", "block", "direct"}},
+		// 7f79189 read only the exact "tag" key of static outbounds when
+		// deciding whether they supplied direct or block.
+		"Tag Direct":    {raw: M{"Tag": "Direct", "protocol": "freedom"}, want: []string{"direct", "Direct", "block"}},
+		"Tag direct":    {raw: M{"Tag": "direct", "protocol": "freedom"}, want: []string{"direct", "block"}},
+		"Tag Block":     {raw: M{"Tag": "Block", "protocol": "blackhole"}, want: []string{"direct", "Block", "block"}},
 		"tag Direct":    {raw: M{"tag": "Direct", "protocol": "freedom"}, want: []string{"Direct", "block", "direct"}},
 		"tag direct":    {raw: M{"tag": "direct", "protocol": "freedom"}, want: []string{"direct", "block"}},
 		"panel Direct":  {panelTag: "Direct", want: []string{"Direct", "block", "direct"}},
