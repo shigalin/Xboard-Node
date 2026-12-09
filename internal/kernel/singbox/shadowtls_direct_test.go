@@ -303,9 +303,17 @@ func TestSnellShadowTLSUserKeyUDP(t *testing.T) {
 			if err != nil || string(reply[:n]) != payload {
 				t.Fatalf("did not receive UDP echo: %v", err)
 			}
-			traffic, _, _, err := s.GetUserTraffic(ctx)
-			if err != nil || traffic[user.ID] != [2]int64{int64(len(payload)), int64(len(payload))} {
-				t.Fatalf("UDP traffic was not attributed to the Snell user: %v, err=%v", traffic, err)
+			// sing counts a packet after writing it, so the client can read
+			// the echo before it is counted.
+			want := [2]int64{int64(len(payload)), int64(len(payload))}
+			for wait := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				traffic, _, _, err := s.GetUserTraffic(ctx)
+				if err == nil && traffic[user.ID] == want {
+					break
+				}
+				if err != nil || time.Now().After(wait) {
+					t.Fatalf("UDP traffic was not attributed to the Snell user: %v, err=%v, want %v", traffic, err, want)
+				}
 			}
 			shadow := newTestShadowTLSClient(t, spec.ServerPort, spec.ShadowTLSPassword)
 			raw, err := shadow.DialContext(ctx)
