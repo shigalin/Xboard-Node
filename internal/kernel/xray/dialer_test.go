@@ -151,19 +151,41 @@ func TestSystemDialer_StalledIPv4FallsBackAfterDelay(t *testing.T) {
 		fallbackDelay: fallbackDelay,
 	}
 
-	start = time.Now()
-	conn, err := d.Dial(context.Background(), nil, xnet.TCPDestination(xnet.DomainAddress("stalled.example"), 443), nil)
-	if err != nil {
-		t.Fatalf("expected IPv6 fallback after IPv4 stall, got %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type dialResult struct {
+		conn xnet.Conn
+		err  error
 	}
-	_ = conn.Close()
+	done := make(chan dialResult, 1)
+	start = time.Now()
+	go func() {
+		conn, err := d.Dial(ctx, nil, xnet.TCPDestination(xnet.DomainAddress("stalled.example"), 443), nil)
+		done <- dialResult{conn, err}
+	}()
+	const waitLimit = time.Second
+	var result dialResult
+	select {
+	case result = <-done:
+	case <-time.After(waitLimit):
+		t.Fatalf("timed out after %v waiting for IPv6 fallback after IPv4 stalled", waitLimit)
+	}
+	if result.err != nil {
+		t.Fatalf("expected IPv6 fallback after IPv4 stall, got %v", result.err)
+	}
+	_ = result.conn.Close()
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("fallback took too long: %v", elapsed)
 	}
 	// Timers never fire early, so the IPv6 lane cannot start sooner unless
 	// the dialer starts it before the delay.
-	if started := <-v6Started; started < fallbackDelay {
-		t.Fatalf("IPv6 lane started after %v, before the %v fallback delay", started, fallbackDelay)
+	select {
+	case started := <-v6Started:
+		if started < fallbackDelay {
+			t.Fatalf("IPv6 lane started after %v, before the %v fallback delay", started, fallbackDelay)
+		}
+	default:
+		t.Fatal("dial completed without starting IPv6 fallback")
 	}
 }
 
