@@ -316,7 +316,10 @@ func TestSnellShadowTLSUserKeyUDP(t *testing.T) {
 				}
 			}
 			shadow := newTestShadowTLSClient(t, spec.ServerPort, spec.ShadowTLSPassword)
-			raw, err := shadow.DialContext(ctx)
+			// The UDP exchange and accounting wait can consume the first deadline.
+			handshakeCtx, cancelHandshake := context.WithTimeout(context.Background(), 3*time.Second)
+			raw, err := shadow.DialContext(handshakeCtx)
+			cancelHandshake()
 			if err != nil {
 				t.Fatalf("ShadowTLS must authenticate before testing UDP userkey rejection: %v", err)
 			}
