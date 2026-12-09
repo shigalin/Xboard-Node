@@ -64,9 +64,13 @@ func OverrideCustomFields(section, custom map[string]any, skip ...string) {
 // Defaults previously suppressed by a mixed-case tag go after existing entries.
 func WithDefaultOutbounds(outbounds, endpoints []map[string]any, panelAndStaticCount int, direct, block map[string]any) []map[string]any {
 	var hasDirect, hasBlock, legacyDirect, legacyBlock bool
+	nativeDirect := -1
 	for i, outbound := range outbounds {
 		value, _ := model.CustomConfigValue(outbound, "tag", false)
 		tag, _ := value.(string)
+		if tag == "direct" && !hasDirect && i >= panelAndStaticCount {
+			nativeDirect = i
+		}
 		hasDirect = hasDirect || tag == "direct"
 		hasBlock = hasBlock || tag == "block"
 		if i < panelAndStaticCount {
@@ -80,13 +84,20 @@ func WithDefaultOutbounds(outbounds, endpoints []map[string]any, panelAndStaticC
 		hasDirect = hasDirect || tag == "direct"
 		hasBlock = hasBlock || tag == "block"
 	}
+	blockIndex := panelAndStaticCount
+	if nativeDirect >= 0 && !legacyDirect {
+		// A native direct replaces the generated direct, which comes first:
+		// the default outbound when no rule matches (Xray, and sing-box with
+		// an empty final). Panel and static outbounds keep their places.
+		moved := outbounds[nativeDirect]
+		outbounds = slices.Insert(slices.Delete(slices.Clone(outbounds), nativeDirect, nativeDirect+1), 0, moved)
+		blockIndex++
+	} else if hasDirect && !legacyDirect {
+		// The direct is a sing-box endpoint. Keep the configured outbounds
+		// ahead of a synthesized block.
+		blockIndex = len(outbounds)
+	}
 	if !hasBlock && !legacyBlock {
-		blockIndex := panelAndStaticCount
-		if hasDirect && !legacyDirect {
-			// A native direct replaces the previous generated direct.
-			// Keep the configured outbound ahead of a synthesized block.
-			blockIndex = len(outbounds)
-		}
 		outbounds = slices.Insert(outbounds, blockIndex, block)
 	}
 	if !hasDirect {

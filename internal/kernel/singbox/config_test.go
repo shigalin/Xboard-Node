@@ -1326,6 +1326,12 @@ func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
 			native: M{"tag": "direct", "type": "direct"}, final: new(""), want: []string{"direct", "block"}, wantFinal: "direct",
 		},
 		"native index": {native: M{"type": "socks", "server": "127.0.0.1", "server_port": 1081}, final: new("2"), want: []string{"direct", "block", ""}, wantFinal: "2"},
+		// A native direct replaces the generated one, which is the default
+		// outbound when final is empty, so it moves to the front.
+		"native direct after panel, empty final": {
+			panelTag: "pwarp", native: M{"tag": "direct", "type": "direct"}, final: new(""),
+			want: []string{"direct", "pwarp", "block"}, wantFinal: "direct",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			kcfg := config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}}

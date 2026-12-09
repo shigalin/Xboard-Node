@@ -1087,6 +1087,7 @@ func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
 		panelTag string
 		raw      map[string]any
 		native   map[string]any
+		natives  []any
 		want     []string
 	}{
 		"Tag Direct":    {raw: M{"Tag": "Direct", "protocol": "freedom"}, want: []string{"Direct", "block", "direct"}},
@@ -1097,6 +1098,14 @@ func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
 		"panel block":   {panelTag: "block", want: []string{"direct", "block"}},
 		"native direct": {native: M{"tag": "direct", "protocol": "freedom"}, want: []string{"direct", "block"}},
 		"native block":  {native: M{"tag": "block", "protocol": "blackhole"}, want: []string{"direct", "block"}},
+		// A native direct replaces the generated one, which is the default
+		// outbound, so it moves to the front.
+		"native direct after panel": {panelTag: "pwarp", native: M{"tag": "direct", "protocol": "freedom"},
+			want: []string{"direct", "pwarp", "block"}},
+		"native direct after native": {natives: []any{
+			M{"tag": "proxy", "protocol": "socks", "settings": M{"servers": []any{M{"address": "127.0.0.1", "port": 1081}}}},
+			M{"tag": "direct", "protocol": "freedom"},
+		}, want: []string{"direct", "block", "proxy"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			kcfg := testKernelCfg
@@ -1105,6 +1114,9 @@ func TestBuildConfig_DefaultOutboundsMatchTagsExactly(t *testing.T) {
 			}
 			if tc.native != nil {
 				kcfg.CustomConfigData = M{"outbounds": []any{tc.native}}
+			}
+			if tc.natives != nil {
+				kcfg.CustomConfigData = M{"outbounds": tc.natives}
 			}
 			node := &panel.NodeConfig{Protocol: "vless", ServerPort: 443}
 			if tc.panelTag != "" {
