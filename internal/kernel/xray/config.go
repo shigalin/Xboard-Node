@@ -468,15 +468,20 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 		},
 	}
 
+	quicParams := M{}
+	if nc.UpMbps > 0 {
+		quicParams["brutalUp"] = fmt.Sprintf("%d mbps", nc.UpMbps)
+	}
+	if nc.DownMbps > 0 {
+		quicParams["brutalDown"] = fmt.Sprintf("%d mbps", nc.DownMbps)
+	}
+	if profile, ok := kernel.NormalizeHysteria2BBRProfile(nc.CongestionControl); ok {
+		quicParams["bbrProfile"] = profile
+	} else if strings.TrimSpace(nc.CongestionControl) != "" {
+		nlog.Core().Warn("xray: ignoring unsupported hysteria2 bbrProfile", "congestion_control", nc.CongestionControl)
+	}
 	finalMask := M{}
-	if nc.UpMbps > 0 || nc.DownMbps > 0 {
-		quicParams := M{}
-		if nc.UpMbps > 0 {
-			quicParams["brutalUp"] = fmt.Sprintf("%d mbps", nc.UpMbps)
-		}
-		if nc.DownMbps > 0 {
-			quicParams["brutalDown"] = fmt.Sprintf("%d mbps", nc.DownMbps)
-		}
+	if len(quicParams) > 0 {
 		finalMask["quicParams"] = quicParams
 	}
 	if nc.Obfs == "salamander" || nc.Obfs == "gecko" {

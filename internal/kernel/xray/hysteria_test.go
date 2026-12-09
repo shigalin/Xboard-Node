@@ -27,7 +27,7 @@ func TestHysteriaConfigAcceptedByCore(t *testing.T) {
 			listener.Close()
 			cfg := config.KernelConfig{Type: "xray", LogLevel: "error", ConfigDir: t.TempDir()}
 			// Exercise the Xray adapter directly; panel policy selects sing-box.
-			node := &model.NodeSpec{Protocol: "hysteria", Version: 2, ListenIP: "127.0.0.1", ServerPort: port, Obfs: obfs, ObfsPassword: "test-password", UpMbps: 10, DownMbps: 20}
+			node := &model.NodeSpec{Protocol: "hysteria", Version: 2, ListenIP: "127.0.0.1", ServerPort: port, Obfs: obfs, ObfsPassword: "test-password", UpMbps: 10, DownMbps: 20, CongestionControl: "aggressive"}
 			server := New(cfg)
 			defer server.Stop()
 			if err := server.CheckConfig(node, testUsers, manager.TLSCert()); err != nil {
@@ -67,6 +67,29 @@ func TestHysteriaObfuscationConfig(t *testing.T) {
 			if params["brutalUp"] != "10 mbps" || params["brutalDown"] != "20 mbps" {
 				t.Fatal("obfuscation lost bandwidth settings")
 			}
+			if _, ok := params["maxStreamReceiveWindow"]; ok {
+				t.Fatalf("maxStreamReceiveWindow = %v, want unset (upstream default)", params["maxStreamReceiveWindow"])
+			}
+			if _, ok := params["maxConnectionReceiveWindow"]; ok {
+				t.Fatalf("maxConnectionReceiveWindow = %v, want unset (upstream default)", params["maxConnectionReceiveWindow"])
+			}
+			if _, ok := params["congestion"]; ok {
+				t.Fatalf("congestion override %v should not be set when server bandwidth is configured", params["congestion"])
+			}
 		})
+	}
+
+	bbrNode := &model.NodeSpec{Protocol: "hysteria", Version: 2, CongestionControl: " Aggressive "}
+	bbrInbound := buildInbound(bbrNode, testUsers, kernel.TLSCert{})
+	bbrParams := bbrInbound["streamSettings"].(M)["finalMask"].(M)["quicParams"].(M)
+	// Without server bandwidth the client's reported rate still selects Brutal.
+	if _, ok := bbrParams["congestion"]; ok || bbrParams["bbrProfile"] != "aggressive" {
+		t.Fatalf("unconfigured bandwidth quicParams = %+v, want no congestion override and bbrProfile=aggressive", bbrParams)
+	}
+
+	plainNode := &model.NodeSpec{Protocol: "hysteria", Version: 2, CongestionControl: "bbr"}
+	plainInbound := buildInbound(plainNode, testUsers, kernel.TLSCert{})
+	if _, ok := plainInbound["streamSettings"].(M)["finalMask"]; ok {
+		t.Fatalf("finalMask should be omitted when no obfs, bandwidth, or valid bbrProfile is set: %+v", plainInbound["streamSettings"])
 	}
 }

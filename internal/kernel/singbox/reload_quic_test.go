@@ -55,7 +55,7 @@ func TestRouteOnlyReloadKeepsQUICInbound(t *testing.T) {
 	tc := selfSignedCert(t)
 	for _, spec := range []*model.NodeSpec{
 		{Protocol: "hysteria", Version: 1, ServerPort: freeUDPPort(t), UpMbps: 100, DownMbps: 100},
-		{Protocol: "hysteria", Version: 2, ServerPort: freeUDPPort(t)},
+		{Protocol: "hysteria", Version: 2, ServerPort: freeUDPPort(t), CongestionControl: "aggressive"},
 		{Protocol: "tuic", ServerPort: freeUDPPort(t)},
 	} {
 		if err := s.Start(spec, users, tc); err != nil {

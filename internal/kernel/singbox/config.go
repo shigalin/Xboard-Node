@@ -840,6 +840,11 @@ func buildHysteria(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel
 		if nc.DownMbps > 0 {
 			base["down_mbps"] = nc.DownMbps
 		}
+		if profile, ok := kernel.NormalizeHysteria2BBRProfile(nc.CongestionControl); ok {
+			base["bbr_profile"] = profile
+		} else if strings.TrimSpace(nc.CongestionControl) != "" {
+			nlog.Core().Warn("sing-box: ignoring unsupported hysteria2 bbr_profile", "congestion_control", nc.CongestionControl)
+		}
 
 		if nc.Obfs != "" {
 			base["obfs"] = M{

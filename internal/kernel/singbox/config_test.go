@@ -332,12 +332,36 @@ func TestBuildInbound_Trojan_WithTLS(t *testing.T) {
 
 func TestBuildInbound_Hysteria2(t *testing.T) {
 	nc := &panel.NodeConfig{
-		Protocol:   "hysteria",
-		ServerPort: 444,
-		Version:    2,
+		Protocol:          "hysteria",
+		ServerPort:        444,
+		Version:           2,
+		CongestionControl: " Aggressive ",
 	}
 	inbound := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
 	assertMapValue(t, inbound, "type", "hysteria2")
+	// Keep sing-quic's 8 MiB / 20 MiB defaults so 512 MiB-1 GiB nodes do not
+	// advertise oversized initial receive windows per connection.
+	if _, ok := inbound["stream_receive_window"]; ok {
+		t.Fatalf("stream_receive_window = %v, want unset (upstream default)", inbound["stream_receive_window"])
+	}
+	if _, ok := inbound["connection_receive_window"]; ok {
+		t.Fatalf("connection_receive_window = %v, want unset (upstream default)", inbound["connection_receive_window"])
+	}
+	// Without server bandwidth the client's reported rate still selects Brutal.
+	if v, ok := inbound["ignore_client_bandwidth"]; ok {
+		t.Fatalf("ignore_client_bandwidth = %v, want unset so client bandwidth is honored", v)
+	}
+	assertMapValue(t, inbound, "bbr_profile", "aggressive")
+
+	invalid := buildInbound(testNodeSpec(&panel.NodeConfig{
+		Protocol:          "hysteria",
+		ServerPort:        444,
+		Version:           2,
+		CongestionControl: "bbr",
+	}), testUsers, kernel.TLSCert{CertPEM: []byte("CERT"), KeyPEM: []byte("KEY")})
+	if v, ok := invalid["bbr_profile"]; ok {
+		t.Fatalf("bbr_profile = %v for unsupported value, want unset", v)
+	}
 
 	users := inbound["users"].([]M)
 	assertMapValue(t, users[0], "password", "aaaaaaaa-1111-2222-3333-444444444444")
@@ -365,6 +389,9 @@ func TestBuildInbound_Hysteria2_Bandwidth(t *testing.T) {
 	// Panel values are the client's up/down; the inbound's up is the server's send rate.
 	assertMapValue(t, inbound, "up_mbps", 200)
 	assertMapValue(t, inbound, "down_mbps", 100)
+	if _, ok := inbound["ignore_client_bandwidth"]; ok {
+		t.Fatal("ignore_client_bandwidth must not be set when server bandwidth is configured (it would reject BBR clients with rx=0)")
+	}
 }
 
 func TestBuildInbound_Hysteria2_WithObfs(t *testing.T) {

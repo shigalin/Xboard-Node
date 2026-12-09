@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/cedar2025/xboard-node/internal/model"
 	"golang.org/x/time/rate"
@@ -146,4 +147,19 @@ func UserDiff(oldUsers, newUsers []model.UserSpec) (toAdd, toRemove []model.User
 		}
 	}
 	return
+}
+
+// NormalizeHysteria2BBRProfile normalizes a Hysteria2 BBR profile name shared
+// by sing-box (bbr_profile) and Xray (finalMask.quicParams.bbrProfile).
+func NormalizeHysteria2BBRProfile(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "standard":
+		return "standard", true
+	case "conservative":
+		return "conservative", true
+	case "aggressive":
+		return "aggressive", true
+	default:
+		return "", false
+	}
 }
