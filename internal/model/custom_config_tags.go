@@ -27,9 +27,10 @@ func collectRawOutboundTagSources(outbounds []map[string]any) []outboundTagSourc
 	}
 	sources := make([]outboundTagSource, 0, len(outbounds))
 	for i, outbound := range outbounds {
+		// The tag as written: the kernel receives it unchanged, and a route
+		// target must name it exactly.
 		tag, _ := outbound["tag"].(string)
-		tag = strings.TrimSpace(tag)
-		if tag == "" {
+		if strings.TrimSpace(tag) == "" {
 			continue
 		}
 		sources = append(sources, outboundTagSource{Tag: tag, Source: fmt.Sprintf("kernel.custom_outbound[%d]", i)})
@@ -145,9 +146,9 @@ func collectCustomConfigOutboundTagSources(decoded map[string]any) []outboundTag
 	}
 	sources := make([]outboundTagSource, 0, len(items))
 	for i, item := range items {
+		// The tag as written, as for kernel.custom_outbound.
 		tag, _ := item["tag"].(string)
-		tag = strings.TrimSpace(tag)
-		if tag == "" {
+		if strings.TrimSpace(tag) == "" {
 			continue
 		}
 		sources = append(sources, outboundTagSource{Tag: tag, Source: fmt.Sprintf("kernel.custom_config.outbounds[%d]", i)})

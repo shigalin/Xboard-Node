@@ -109,20 +109,20 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		start  func(config.KernelConfig) kernel.Kernel
 		http   func(port int) map[string]any
 		direct map[string]any // a direct outbound with options, overriding the default
-		static func(port int) map[string]any
+		static func(tag string, port int) map[string]any
 	}
 	kernels := []kernelCase{
 		{"xray", func(k config.KernelConfig) kernel.Kernel { return xray.New(k) },
 			func(port int) map[string]any { return map[string]any{"address": "127.0.0.1", "port": port} },
 			map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "AsIs"}},
-			func(port int) map[string]any {
-				return map[string]any{"tag": "nat", "protocol": "http", "settings": map[string]any{"address": "127.0.0.1", "port": port}}
+			func(tag string, port int) map[string]any {
+				return map[string]any{"tag": tag, "protocol": "http", "settings": map[string]any{"address": "127.0.0.1", "port": port}}
 			}},
 		{"singbox", func(k config.KernelConfig) kernel.Kernel { return singbox.New(k) },
 			func(port int) map[string]any { return map[string]any{"server": "127.0.0.1", "server_port": port} },
 			map[string]any{"tag": "direct", "type": "direct", "connect_timeout": "5s"},
-			func(port int) map[string]any {
-				return map[string]any{"tag": "nat", "type": "http", "server": "127.0.0.1", "server_port": port}
+			func(tag string, port int) map[string]any {
+				return map[string]any{"tag": tag, "type": "http", "server": "127.0.0.1", "server_port": port}
 			}},
 	}
 	cases := []struct {
@@ -130,6 +130,7 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		proxyTag string
 		target   string // route target; "us-proxy" when empty
 		override bool   // replace the default direct with one that has options
+		static   string // tag of the static outbound; "nat" when empty
 		refused  bool   // refused by validation
 		wantOK   bool
 		tunnels  [3]int32 // want tunnels through proxies A, B and C
@@ -139,6 +140,8 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		{name: "hop", proxyTag: "hop", wantOK: true, tunnels: [3]int32{1, 1, 0}},
 		{name: "block", proxyTag: "block"},
 		{name: "route-to-static", target: "nat", wantOK: true, tunnels: [3]int32{0, 0, 1}},
+		{name: "route-to-spaced-static", static: " nat ", target: " nat ", wantOK: true, tunnels: [3]int32{0, 0, 1}},
+		{name: "route-to-spaced-static-trimmed", static: " nat ", target: "nat", refused: true},
 		{name: "Direct", proxyTag: "Direct", refused: true},
 		{name: "HOP", proxyTag: "HOP", refused: true},
 		{name: "spaced-hop", proxyTag: " hop ", refused: true},
@@ -158,6 +161,10 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 				if target == "" {
 					target = "us-proxy"
 				}
+				staticTag := tc.static
+				if staticTag == "" {
+					staticTag = "nat"
+				}
 				spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port,
 					CustomOutbounds: []model.OutboundConfig{
 						{Tag: "us-proxy", Protocol: "http", ProxyTag: tc.proxyTag, Settings: k.http(proxies[0].port)},
@@ -168,7 +175,7 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 						Action: model.RouteAction{Type: "route", Target: target}}},
 				}
 				kcfg := config.KernelConfig{Type: k.name, ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{},
-					CustomOutbound: []map[string]any{k.static(proxies[2].port)}}
+					CustomOutbound: []map[string]any{k.static(staticTag, proxies[2].port)}}
 				if tc.override {
 					kcfg.CustomOutbound = append(kcfg.CustomOutbound, k.direct)
 				}

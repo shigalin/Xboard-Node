@@ -98,13 +98,21 @@ on both kernels:
 - `direct` dials directly. On sing-box, a `direct` outbound without options
   cannot be a detour, so the node leaves the detour out, which dials
   directly; a `direct` replaced by one with options is dialed through.
+  Replacing `direct` in `kernel.custom_outbound` or the custom config is a
+  local choice: the node passes that outbound to the kernel without
+  checking it, its own chain included.
 - `block` refuses every connection of the outbound.
 - A chain that leads back to an outbound already on it is refused when the
   config is validated.
 
 A `custom_route_rules` target may name any outbound: a panel outbound,
 `direct`, `block`, or a `kernel.custom_outbound` or custom config outbound.
-It too must be the exact tag.
+It too must be the exact tag, spaces included, as the tag is written.
+
+The `action_value` of a legacy panel route with action `proxy` is not
+checked: the node writes it as given, so it must be the exact tag of an
+outbound. A value that names none makes Xray drop the connections that
+rule matches and sing-box refuse to start.
 
 ## Best Practices
 

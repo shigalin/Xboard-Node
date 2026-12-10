@@ -45,6 +45,18 @@ func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T)
 	if err := validate("wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
 		t.Fatalf("proxy_tag naming a custom config outbound: error = %v, want it refused", err)
 	}
+
+	// A tag with spaces around it is matched as written: the kernel receives
+	// it unchanged.
+	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":" wg-exit ","protocol":"wireguard"}]}`), 0o644); err != nil {
+		t.Fatalf("write custom config: %v", err)
+	}
+	if err := validate("", " wg-exit "); err != nil {
+		t.Fatalf("route target naming a spaced custom config tag exactly refused: %v", err)
+	}
+	if err := validate("", "wg-exit"); err == nil || !strings.Contains(err.Error(), `action.target references unknown outbound "wg-exit"`) {
+		t.Fatalf("route target without the spaces: error = %v, want it refused", err)
+	}
 }
 
 func TestNodeSpecFromPanelValidated_RejectsDuplicateTagsAcrossSources(t *testing.T) {
