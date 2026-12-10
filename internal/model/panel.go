@@ -103,7 +103,7 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 		CertConfig:       certCfg,
 		AutoTLS:          nc.AutoTLS,
 		Domain:           nc.Domain,
-		Cipher:           nc.Cipher,
+		Cipher:           CanonicalCipher(nc.Cipher),
 		Plugin:           nc.Plugin,
 		PluginOpt:        nc.PluginOpt,
 		ServerKey:        nc.ServerKey,

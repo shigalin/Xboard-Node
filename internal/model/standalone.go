@@ -65,7 +65,7 @@ func NodeSpecFromStandalone(cfg *config.Config) *NodeSpec {
 		CustomRouteRules:    customRouteRules,
 		KernelType:          cfg.Kernel.Type,
 		KernelLogLevel:      cfg.Kernel.LogLevel,
-		Cipher:              sc.Node.Cipher,
+		Cipher:              CanonicalCipher(sc.Node.Cipher),
 		Plugin:              sc.Node.Plugin,
 		PluginOpt:           sc.Node.PluginOpt,
 		ServerKey:           sc.Node.ServerKey,

@@ -812,22 +812,21 @@ func toMemoryUser(proto string, nc *model.NodeSpec, u model.UserSpec) (*protocol
 	return mu, nil
 }
 
-// parseCipherType maps a cipher name string to the xray CipherType enum.
+// parseCipherType maps a cipher name to the xray CipherType enum. It accepts
+// the names the Xray config accepts and nothing else: a name the config would
+// refuse is UNKNOWN, which callers reject, never a different cipher.
 func parseCipherType(cipher string) shadowsocks.CipherType {
-	switch cipher {
+	switch model.CanonicalCipher(cipher) {
 	case "aes-128-gcm":
 		return shadowsocks.CipherType_AES_128_GCM
 	case "aes-256-gcm":
 		return shadowsocks.CipherType_AES_256_GCM
-	case "chacha20-ietf-poly1305", "chacha20-poly1305":
+	case "chacha20-ietf-poly1305":
 		return shadowsocks.CipherType_CHACHA20_POLY1305
-	case "xchacha20-ietf-poly1305", "xchacha20-poly1305":
+	case "xchacha20-ietf-poly1305":
 		return shadowsocks.CipherType_XCHACHA20_POLY1305
-	case "none", "plain":
-		// Removed from xray-core; callers reject UNKNOWN explicitly.
-		return shadowsocks.CipherType_UNKNOWN
 	default:
-		return shadowsocks.CipherType_AES_256_GCM
+		return shadowsocks.CipherType_UNKNOWN
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/panel"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	xrayCore "github.com/xtls/xray-core/core"
@@ -38,8 +39,15 @@ func (m *injectedAddFailure) AddUser(ctx context.Context, user *protocol.MemoryU
 // Xray cancels an account's context on removal, and legacy Shadowsocks keeps
 // a cancelled context when the same account object is added back. A failed
 // update must still leave the restored user able to open new TCP and UDP
-// sessions.
+// sessions, with the cipher the node started with whichever spelling of it
+// the panel sent.
 func TestFailedUpdateRestoresUsableShadowsocksAccount(t *testing.T) {
+	for _, cipher := range []string{"aes-128-gcm", "aead_aes_128_gcm"} {
+		t.Run(cipher, func(t *testing.T) { testFailedUpdateRestoresShadowsocks(t, cipher) })
+	}
+}
+
+func testFailedUpdateRestoresShadowsocks(t *testing.T, cipher string) {
 	echoTCP := testTCPListener(t)
 	go func() {
 		for {
@@ -80,7 +88,8 @@ func TestFailedUpdateRestoresUsableShadowsocksAccount(t *testing.T) {
 			"finalRules": []M{{"action": "allow", "ip": []string{"127.0.0.1/32"},
 				"port": fmt.Sprintf("%d,%d", tcpPort, udpPort)}}}}},
 	}
-	nc := &model.NodeSpec{Protocol: "shadowsocks", Cipher: "aes-128-gcm", ListenIP: "127.0.0.1", ServerPort: port}
+	nc := model.NodeSpecFromPanel(&panel.NodeConfig{Protocol: "shadowsocks", Cipher: cipher, ServerPort: port})
+	nc.ListenIP = "127.0.0.1"
 	old := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
 	replacement := model.UserSpec{ID: 1, UUID: "22222222-2222-4222-8222-222222222222"}
 	server := New(kcfg)
@@ -94,7 +103,7 @@ func TestFailedUpdateRestoresUsableShadowsocksAccount(t *testing.T) {
 	echo := func(password string) (tcpErr, udpErr error) {
 		t.Helper()
 		clientJSON, err := json.Marshal(M{"log": M{"loglevel": "none"}, "outbounds": []M{{"protocol": "shadowsocks",
-			"settings": M{"address": "127.0.0.1", "port": port, "method": "aes-128-gcm", "password": password}}}})
+			"settings": M{"address": "127.0.0.1", "port": port, "method": cipher, "password": password}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
