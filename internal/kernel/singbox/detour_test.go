@@ -226,3 +226,82 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 		})
 	}
 }
+
+// Which directs are empty is asked of the instance sing-box built, so a
+// target the config does not name the way sing-box does is still found: an
+// untagged outbound gets its index as tag. A panel outbound that would fail
+// at the first dial is refused before start; a local one starts, as it did;
+// a selector over an empty direct is not a detour.
+func TestEmptyDirectDetourAskedOfTheInstance(t *testing.T) {
+	http := func(extra map[string]any) map[string]any {
+		m := map[string]any{"server": "127.0.0.1", "server_port": 2}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name      string
+		outbounds []model.OutboundConfig
+		static    []map[string]any
+		wantErr   string
+	}{
+		// Outbounds are built-in direct, p, the untagged one (index 2), block.
+		{name: "panel detour to an untagged empty direct",
+			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
+			static:    []map[string]any{{"type": "direct"}},
+			wantErr:   `custom outbound "p" dials through "2", a direct outbound without options`},
+		{name: "panel detour to an untagged direct with options",
+			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
+			static:    []map[string]any{{"type": "direct", "connect_timeout": "5s"}}},
+		{name: "panel proxy_tag direct",
+			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", ProxyTag: "direct", Settings: http(nil)}}},
+		{name: "local detour to the built-in direct",
+			static: []map[string]any{{"type": "http", "tag": "nat", "server": "127.0.0.1", "server_port": 3, "detour": "direct"}}},
+		{name: "panel selector over an empty direct",
+			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: map[string]any{"type": "selector", "outbounds": []any{"d2"}}}},
+			static:    []map[string]any{{"type": "direct", "tag": "d2"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: 1080, KernelType: "singbox", CustomOutbounds: tc.outbounds}
+			kcfg := config.KernelConfig{Type: "singbox", CustomConfigData: map[string]any{}, CustomOutbound: tc.static}
+			if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
+				t.Fatal("validation refused:", err)
+			}
+			err := New(kcfg).CheckConfig(spec, testUsers, kernel.TLSCert{})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal("CheckConfig refused:", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("CheckConfig error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// sing-box decides which route targets exist. A tag it generates for an
+// untagged outbound is one, though the node's config never spells it.
+func TestRouteTargetLeftToSingBox(t *testing.T) {
+	rule := func(target string) []model.CustomRouteRule {
+		return []model.CustomRouteRule{{Match: model.RouteMatch{Domains: []string{"example.com"}},
+			Action: model.RouteAction{Type: "route", Target: target}}}
+	}
+	kcfg := config.KernelConfig{Type: "singbox", CustomConfigData: map[string]any{},
+		CustomOutbound: []map[string]any{{"type": "direct"}}} // untagged: sing-box tags it "1"
+	for target, wantErr := range map[string]string{"1": "", "9": "outbound not found: 9"} {
+		spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: 1080, KernelType: "singbox", CustomRouteRules: rule(target)}
+		if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
+			t.Fatalf("target %q: validation refused: %v", target, err)
+		}
+		err := New(kcfg).CheckConfig(spec, testUsers, kernel.TLSCert{})
+		if wantErr == "" && err != nil {
+			t.Fatalf("target %q: CheckConfig refused: %v", target, err)
+		}
+		if wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+			t.Fatalf("target %q: CheckConfig error = %v, want %q", target, err, wantErr)
+		}
+	}
+}

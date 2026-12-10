@@ -230,7 +230,71 @@ func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []mo
 		_ = instance.Close()
 		return nil, configKeys{}, err
 	}
+	if err := checkEmptyDirectDetours(ctx, opts, spec); err != nil {
+		_ = instance.Close()
+		return nil, configKeys{}, err
+	}
 	return instance, keysOf(cfgMap), nil
+}
+
+// warnedEmptyDirectDetour holds the local detours already warned about.
+// Every build runs the check, so each is logged once.
+var warnedEmptyDirectDetour sync.Map
+
+// checkEmptyDirectDetours finds the detours sing-box would refuse at the
+// first dial: those that name a direct outbound it calls empty. The target
+// is looked up in the built instance and asked through sing-box's own
+// IsEmpty (the test common/dialer makes when a detour first dials), so its
+// tag, type and options are the ones sing-box uses, whatever the config
+// spelled or left out.
+//
+// A panel outbound with such a detour is refused before start. A local
+// outbound or endpoint only logs a warning: such configs started before and
+// every other outbound still works.
+func checkEmptyDirectDetours(ctx context.Context, opts option.Options, spec *model.NodeSpec) error {
+	outbounds := service.FromContext[adapter.OutboundManager](ctx)
+	panelTags := make(map[string]bool)
+	if spec != nil {
+		for _, oc := range spec.CustomOutbounds {
+			panelTags[oc.Tag] = true
+		}
+	}
+	check := func(kind, tag string, options any) error {
+		wrapper, ok := options.(option.DialerOptionsWrapper)
+		if !ok {
+			return nil
+		}
+		detour := wrapper.TakeDialerOptions().Detour
+		if detour == "" {
+			return nil
+		}
+		target, loaded := outbounds.Outbound(detour)
+		if !loaded {
+			return nil
+		}
+		if direct, isDirect := target.(dialer.DirectDialer); !isDirect || !direct.IsEmpty() {
+			return nil
+		}
+		if kind == "outbound" && panelTags[tag] {
+			return fmt.Errorf("custom outbound %q dials through %q, a direct outbound without options, which sing-box refuses at the first dial; remove the detour or give that outbound a tag and options", tag, detour)
+		}
+		if _, warned := warnedEmptyDirectDetour.LoadOrStore(kind+"\x00"+tag+"\x00"+detour, true); !warned {
+			nlog.Core().Warn("sing-box will refuse this detour at the first dial: it names a direct outbound without options",
+				kind, tag, "detour", detour)
+		}
+		return nil
+	}
+	for _, outbound := range opts.Outbounds {
+		if err := check("outbound", outbound.Tag, outbound.Options); err != nil {
+			return err
+		}
+	}
+	for _, endpoint := range opts.Endpoints {
+		if err := check("endpoint", endpoint.Tag, endpoint.Options); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The managers resolve dependencies during Start. Check their graphs before a

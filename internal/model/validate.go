@@ -79,6 +79,16 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 	additionalTags := additionalTagNames(additionalOutboundSources)
 	builtins := builtinOutboundTags(n.CustomOutbounds, kcfg.CustomOutbound)
 	availableTags := buildAvailableOutboundTags(n.CustomOutbounds, additionalTags, builtins)
+	if kernelType == "singbox" {
+		// sing-box decides which outbounds exist: it refuses a route rule or
+		// a detour that names a missing one when the instance is built,
+		// which every apply path does before it touches the running one. It
+		// also knows tags the node cannot see here (endpoints, tags it
+		// generates for untagged outbounds). Xray starts with a missing
+		// target and drops the connections, so the node checks for it.
+		builtins = []string{"direct", "block"}
+		availableTags = nil
+	}
 	if err := ValidateCustomOutboundsForKernel(n.CustomOutbounds, kernelType, builtins); err != nil {
 		return fmt.Errorf("validate custom outbounds: %w", err)
 	}

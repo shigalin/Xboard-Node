@@ -10,16 +10,17 @@ import (
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
-// A route target may name a custom config outbound, spelled exactly; a panel
-// outbound's proxy_tag may not, because panel outbounds do not chain through
-// outbounds the node does not read.
+// On Xray a route target may name a custom config outbound, spelled exactly;
+// a panel outbound's proxy_tag may not, on either kernel, because a proxy_tag
+// does not name outbounds the node does not read. On sing-box the node leaves
+// route targets to the kernel, which refuses a missing one before start.
 func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T) {
 	dir := t.TempDir()
 	customConfigPath := filepath.Join(dir, "custom.json")
 	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":"wg-exit","protocol":"wireguard"}]}`), 0o644); err != nil {
 		t.Fatalf("write custom config: %v", err)
 	}
-	validate := func(proxyTag, target string) error {
+	validateFor := func(kernelType, proxyTag, target string) error {
 		_, err := NodeSpecFromPanelValidated(&panel.NodeConfig{
 			Protocol:   "shadowsocks",
 			ServerPort: 8388,
@@ -33,9 +34,10 @@ func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T)
 				Action: panel.RouteAction{Type: "route", Target: target},
 				Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
 			}},
-		}, config.KernelConfig{Type: "singbox", CustomConfig: customConfigPath})
+		}, config.KernelConfig{Type: kernelType, CustomConfig: customConfigPath})
 		return err
 	}
+	validate := func(proxyTag, target string) error { return validateFor("xray", proxyTag, target) }
 	if err := validate("", "wg-exit"); err != nil {
 		t.Fatalf("route target naming a custom config outbound refused: %v", err)
 	}
@@ -45,10 +47,19 @@ func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T)
 	if err := validate("wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
 		t.Fatalf("proxy_tag naming a custom config outbound: error = %v, want it refused", err)
 	}
+	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":"wg-exit","type":"direct"}]}`), 0o644); err != nil {
+		t.Fatalf("write custom config: %v", err)
+	}
+	if err := validateFor("singbox", "", "WG-Exit"); err != nil {
+		t.Fatalf("sing-box route target left to the kernel, but validation refused: %v", err)
+	}
+	if err := validateFor("singbox", "wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
+		t.Fatalf("sing-box proxy_tag naming a custom config outbound: error = %v, want it refused", err)
+	}
 
 	// A tag with spaces around it is matched as written: the kernel receives
 	// it unchanged.
-	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":" wg-exit ","protocol":"wireguard"}]}`), 0o644); err != nil {
+	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":" wg-exit ","protocol":"wireguard"}]}`), 0o644); err != nil { // Xray again
 		t.Fatalf("write custom config: %v", err)
 	}
 	if err := validate("", " wg-exit "); err != nil {
@@ -212,6 +223,20 @@ func TestValidateNodeSpec_BuiltinOutboundReferences(t *testing.T) {
 		{name: "proxy_tag to removed block", panel: []OutboundConfig{panelOut("BLOCK", ""), panelOut("a", "block")},
 			wantErr: `custom_outbounds[1].proxy_tag references unknown outbound "block"`},
 	} {
+		// sing-box decides which outbounds exist (an endpoint or a tag it
+		// generates may be the direct the node cannot see), so validation
+		// accepts every case here and the kernel refuses a missing one.
+		t.Run("singbox/"+tc.name, func(t *testing.T) {
+			spec := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388, Cipher: "aes-128-gcm", KernelType: "singbox",
+				CustomOutbounds: tc.panel, CustomRouteRules: tc.rules}
+			kcfg := config.KernelConfig{Type: "singbox", CustomConfigData: map[string]any{}}
+			if tc.static != "" {
+				kcfg.CustomOutbound = []map[string]any{{"tag": tc.static, "type": "direct"}}
+			}
+			if err := ValidateNodeSpec(spec, kcfg); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+		})
 		t.Run(tc.name, func(t *testing.T) {
 			spec := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388, Cipher: "aes-128-gcm", KernelType: "xray",
 				CustomOutbounds: tc.panel, CustomRouteRules: tc.rules}

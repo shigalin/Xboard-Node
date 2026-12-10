@@ -216,7 +216,8 @@ func validateOutboundTagCollisions(structured []OutboundConfig, additional []out
 	return nil
 }
 
-// builtinOutboundTags returns which of direct and block will exist. Both
+// builtinOutboundTags returns which of direct and block will exist on Xray;
+// on sing-box the kernel decides (see ValidateNodeSpec). Both
 // builders add each unless a panel or kernel.custom_outbound outbound has a
 // tag whose lower case is that name (xray and singbox buildConfig); an
 // outbound tagged exactly that name replaces it. So a tag such as Direct

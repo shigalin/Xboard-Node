@@ -111,21 +111,27 @@ on both kernels:
   directly; a `direct` replaced by one with options is dialed through. A
   `direct` outbound itself cannot have a detour on sing-box: a panel
   outbound whose native `type` is `direct` and that has a `proxy_tag` or a
-  native `detour` is refused by sing-box before the node starts it.
+  native `detour` is refused by sing-box before the node starts it. If a
+  panel outbound still dials through a direct outbound without options
+  (for example one the local config left untagged, named by the index
+  sing-box gives it), the node refuses the config before start instead of
+  letting every connection fail; for a local outbound it logs a warning.
   `direct` and `block` can be replaced only by a `kernel.custom_outbound`
   or `custom_outbounds` entry tagged exactly `direct` or `block`. The
-  custom config cannot replace them: its outbounds are added after the
-  built-in ones, and the kernel refuses the duplicate tag before it starts.
+  custom config cannot replace a built-in outbound that exists: its
+  outbounds are added after the built-in ones, and the kernel refuses the
+  duplicate tag before it starts.
   A tag such as `Direct` or `Block` removes the built-in outbound without
-  replacing it, so a `proxy_tag`, route target or route action that needs
-  it is then refused when the config is validated. On sing-box the node's
-  own rules name the built-in outbounds: the default route goes to
-  `direct`, so with a tag such as `Direct` sing-box starts only if the
-  custom config sets `route.final` to an outbound that exists; private
-  addresses go to `block`, and the custom config cannot remove that rule,
-  so with a tag such as `Block` sing-box does not start. Xray starts in
-  both cases. A local replacement is a local choice: the node passes it to the
-  kernel without checking it, its own chain included.
+  replacing it. The node's own rules still name the built-in outbounds: the
+  default route goes to `direct` and private addresses go to `block`. On
+  Xray the node then refuses a `proxy_tag`, route target or route action
+  that needs the removed outbound when the config is validated, because
+  Xray would start and drop those connections. On sing-box the node leaves
+  this to sing-box, which refuses to start when something names an outbound
+  that does not exist; whether one exists depends on the native config too
+  (an endpoint, `route.final`), so read its error. A local replacement is a
+  local choice: the node passes it to the kernel without checking it, its
+  own chain included.
 - The built-in `block` refuses every connection of the outbound. A `block`
   replaced by another outbound behaves as that outbound.
 - A `proxy_tag` chain that leads back to an outbound already on it is
@@ -135,7 +141,10 @@ on both kernels:
 
 A `custom_route_rules` target may name any outbound: a panel outbound,
 `direct`, `block`, or a `kernel.custom_outbound` or custom config outbound.
-It too must be the exact tag, spaces included, as the tag is written.
+It too must be the exact tag, spaces included, as the tag is written. On
+Xray the node checks this when the config is validated. On sing-box the
+kernel checks it before start, and a target may also be anything else
+sing-box knows by that name, such as a native endpoint.
 
 The `action_value` of a legacy panel route with action `proxy` is not
 checked: the node writes it as given, so it must be the exact tag of an

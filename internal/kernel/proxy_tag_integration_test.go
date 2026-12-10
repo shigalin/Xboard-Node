@@ -126,15 +126,16 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 			}},
 	}
 	cases := []struct {
-		name     string
-		proxyTag string
-		target   string // route target; "us-proxy" when empty
-		override bool   // replace the default direct with one that has options
-		static   string // tag of the static outbound; "nat" when empty
-		detour   any    // settings.detour of us-proxy; unset when nil
-		refused  bool   // refused by validation
-		wantOK   bool
-		tunnels  [3]int32 // want tunnels through proxies A, B and C
+		name          string
+		proxyTag      string
+		target        string // route target; "us-proxy" when empty
+		override      bool   // replace the default direct with one that has options
+		static        string // tag of the static outbound; "nat" when empty
+		detour        any    // settings.detour of us-proxy; unset when nil
+		refused       bool   // refused before start: by validation, or for a sing-box route target by sing-box
+		kernelRefuses bool   // with refused: on sing-box the kernel refuses, not validation
+		wantOK        bool
+		tunnels       [3]int32 // want tunnels through proxies A, B and C
 	}{
 		{name: "direct", proxyTag: "direct", wantOK: true, tunnels: [3]int32{1, 0, 0}},
 		{name: "direct-with-options", proxyTag: "direct", override: true, wantOK: true, tunnels: [3]int32{1, 0, 0}},
@@ -142,13 +143,13 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		{name: "block", proxyTag: "block"},
 		{name: "route-to-static", target: "nat", wantOK: true, tunnels: [3]int32{0, 0, 1}},
 		{name: "route-to-spaced-static", static: " nat ", target: " nat ", wantOK: true, tunnels: [3]int32{0, 0, 1}},
-		{name: "route-to-spaced-static-trimmed", static: " nat ", target: "nat", refused: true},
+		{name: "route-to-spaced-static-trimmed", static: " nat ", target: "nat", refused: true, kernelRefuses: true},
 		{name: "Direct", proxyTag: "Direct", refused: true},
 		{name: "HOP", proxyTag: "HOP", refused: true},
 		{name: "spaced-hop", proxyTag: " hop ", refused: true},
 		{name: "chain-through-static", proxyTag: "nat", refused: true},
-		{name: "route-target-case", target: "US-Proxy", refused: true},
-		{name: "route-target-spaced", target: " us-proxy ", refused: true},
+		{name: "route-target-case", target: "US-Proxy", refused: true, kernelRefuses: true},
+		{name: "route-target-spaced", target: " us-proxy ", refused: true, kernelRefuses: true},
 		// Native settings pass through: an empty detour is no detour on
 		// either kernel, and a detour to the empty direct dials directly
 		// (sing-box drops it, Xray ignores the field).
@@ -190,6 +191,28 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 					kcfg.CustomOutbound = append(kcfg.CustomOutbound, k.direct)
 				}
 				err := model.ValidateNodeSpec(spec, kcfg)
+				if tc.refused && tc.kernelRefuses && k.name == "singbox" {
+					// The node leaves sing-box route targets to sing-box,
+					// which must refuse a missing one in the preflight and
+					// at start, before any connection.
+					if err != nil {
+						t.Fatal("node validation refused a reference it leaves to sing-box:", err)
+					}
+					server := k.start(kcfg)
+					t.Cleanup(server.Stop)
+					checker := server.(interface {
+						CheckConfig(*model.NodeSpec, []model.UserSpec, kernel.TLSCert) error
+					})
+					for name, err := range map[string]error{
+						"CheckConfig": checker.CheckConfig(spec, users, kernel.TLSCert{}),
+						"Start":       server.Start(spec, users, kernel.TLSCert{}),
+					} {
+						if err == nil || !strings.Contains(err.Error(), "outbound not found") {
+							t.Fatalf("%s error = %v, want the missing outbound refused", name, err)
+						}
+					}
+					return
+				}
 				if tc.refused {
 					if err == nil || !strings.Contains(err.Error(), "references unknown outbound") {
 						t.Fatalf("validation error = %v, want the reference refused", err)
