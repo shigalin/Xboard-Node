@@ -1321,3 +1321,46 @@ func TestBuildConfig_DefaultEgressDNS(t *testing.T) {
 		}
 	})
 }
+
+// An action type that validation accepts in any case or with spaces must
+// reach the builder as that action, from the panel and from standalone, not
+// fall through to the block default.
+func TestBuildRoutes_ActionTypeSpellings(t *testing.T) {
+	cases := []struct{ actionType, target, want string }{
+		{"Direct", "", "direct"},
+		{" DIRECT ", "", "direct"},
+		{"Route", "direct", "direct"},
+		{" route ", "direct", "direct"},
+		{"Block", "", "block"},
+	}
+	for _, tc := range cases {
+		specs := map[string]*model.NodeSpec{
+			"panel": model.NodeSpecFromPanel(&panel.NodeConfig{
+				Protocol: "vless", ServerPort: 443, Network: "tcp",
+				CustomRouteRules: []panel.CustomRouteRule{{
+					Match:  panel.RouteMatch{Domains: []string{"example.com"}},
+					Action: panel.RouteAction{Type: tc.actionType, Target: tc.target},
+				}},
+			}),
+			"standalone": model.NodeSpecFromStandalone(&config.Config{
+				Kernel: config.KernelConfig{Type: "singbox"},
+				Standalone: &config.StandaloneConfig{Enabled: true, Node: config.StandaloneNodeConfig{
+					Protocol: "vless", ServerPort: 443, Network: "tcp",
+					CustomRouteRules: []config.StandaloneCustomRouteRule{{
+						Match:  config.StandaloneRouteMatch{Domains: []string{"example.com"}},
+						Action: config.StandaloneRouteAction{Type: tc.actionType, Target: tc.target},
+					}},
+				}},
+			}),
+		}
+		for source, spec := range specs {
+			if err := model.ValidateNodeSpec(spec, config.KernelConfig{Type: "singbox"}); err != nil {
+				t.Fatalf("%s %q: validation refused: %v", source, tc.actionType, err)
+			}
+			rules := buildRoutes(spec.Routes, spec.CustomRouteRules, nil)["rules"].([]M)
+			if got := rules[0]["outbound"]; got != tc.want {
+				t.Fatalf("%s %q: outbound = %v, want %q", source, tc.actionType, got, tc.want)
+			}
+		}
+	}
+}

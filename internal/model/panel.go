@@ -82,7 +82,7 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 				SourcePorts:    cloneStringSlice(rule.Match.SourcePorts),
 			},
 			Action: RouteAction{
-				Type:   rule.Action.Type,
+				Type:   normalizeRouteActionType(rule.Action.Type),
 				Target: rule.Action.Target,
 			},
 		})

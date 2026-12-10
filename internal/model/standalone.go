@@ -32,7 +32,7 @@ func NodeSpecFromStandalone(cfg *config.Config) *NodeSpec {
 				SourceCIDRs:    cloneStringSlice(rule.Match.SourceCIDRs),
 				SourcePorts:    cloneStringSlice(rule.Match.SourcePorts),
 			},
-			Action: RouteAction{Type: rule.Action.Type, Target: rule.Action.Target},
+			Action: RouteAction{Type: normalizeRouteActionType(rule.Action.Type), Target: rule.Action.Target},
 		})
 	}
 

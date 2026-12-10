@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 type CustomRouteRule struct {
 	Name     string
 	Disabled bool
@@ -20,6 +22,14 @@ type RouteMatch struct {
 type RouteAction struct {
 	Type   string
 	Target string
+}
+
+// normalizeRouteActionType returns an action type as the kernel builders
+// compare it. Validation reads the type trimmed and without case, so a type
+// such as "Direct" passes it; written as given, both builders would miss it
+// and route the rule to block.
+func normalizeRouteActionType(actionType string) string {
+	return strings.ToLower(strings.TrimSpace(actionType))
 }
 
 func cloneCustomRouteRules(src []CustomRouteRule) []CustomRouteRule {
