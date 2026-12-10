@@ -71,7 +71,8 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	// Merge panel routes and static config routes
-	cfg["route"] = buildRoutes(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
+	route, nodeRules := buildRoutes(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
+	cfg["route"] = route
 
 	// Automatically enable rule_set caching (cache_file) when panel routes
 	// reference geoip:/geosite: entries so that the downloaded .srs rule_set
@@ -86,6 +87,7 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	mergeCustomSingbox(cfg, kcfg)
+	resolveRouteOutbounds(cfg, nodeRules)
 	if _, custom := cfg["dns"]; !custom {
 		dnsStrategy := "prefer_ipv4"
 		if egress().PreferIPv6() {
@@ -170,15 +172,20 @@ func mergeRouteList(a, b []map[string]any) []map[string]any {
 	return res
 }
 
-func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteRule, custom []map[string]any) M {
-	var rules []M
+// buildRoutes returns the route section and the rules in it the node
+// compiled itself, whose outbound the node resolves once the outbounds are
+// final. Raw custom rules are not among them.
+func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteRule, custom []map[string]any) (M, []M) {
+	var rules, nodeRules []M
 
 	// Structured custom routes now take the highest priority for panel-managed overrides.
 	for _, rule := range customRules {
 		if rule.Disabled {
 			continue
 		}
-		rules = append(rules, compileCustomRouteRule(rule)...)
+		compiled := compileCustomRouteRule(rule)
+		rules = append(rules, compiled...)
+		nodeRules = append(nodeRules, compiled...)
 	}
 
 	// Raw custom routes remain the escape hatch, but no longer outrank structured rules.
@@ -212,12 +219,35 @@ func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteR
 	)
 
 	for _, pr := range panelRoutes {
-		rules = append(rules, compilePanelRouteRule(pr)...)
+		compiled := compilePanelRouteRule(pr)
+		rules = append(rules, compiled...)
+		nodeRules = append(nodeRules, compiled...)
 	}
 
 	return M{
 		"final": "direct",
 		"rules": rules,
+	}, nodeRules
+}
+
+// resolveRouteOutbounds gives the outbound of each rule the node compiled the
+// spelling of the outbound or endpoint it names among the final ones, custom
+// config entries included. sing-box looks a rule's outbound up exactly and
+// refuses to start when it finds none.
+func resolveRouteOutbounds(cfg M, nodeRules []M) {
+	var tags []string
+	for _, key := range []string{"outbounds", "endpoints"} {
+		entries, _ := cfg[key].([]M)
+		for _, entry := range entries {
+			if tag, ok := entry["tag"].(string); ok {
+				tags = append(tags, tag)
+			}
+		}
+	}
+	for _, rule := range nodeRules {
+		if name, ok := rule["outbound"].(string); ok {
+			rule["outbound"] = kernel.ResolveOutboundTag(tags, name)
+		}
 	}
 }
 

@@ -181,6 +181,9 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	if err != nil {
 		return err
 	}
+	if err := checkDialerProxies(pbConfig, nodeConfig.CustomOutbounds); err != nil {
+		return err
+	}
 
 	// ── Phase 2: Create instance (global lock for LD capture) ───────────
 	xrayCreationMu.Lock()
@@ -334,8 +337,11 @@ func (x *Xray) CheckConfig(spec *model.NodeSpec, users []model.UserSpec, tls ker
 		reality["dest"] = targets[names[0]]
 		reality["serverNames"] = names
 	}
-	_, err = parseConfig(cfg)
-	return err
+	pbConfig, err := parseConfig(cfg)
+	if err != nil {
+		return err
+	}
+	return checkDialerProxies(pbConfig, spec.CustomOutbounds)
 }
 
 // Reload updates dispatcher limits and handles configuration changes.

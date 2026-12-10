@@ -91,14 +91,19 @@ accepts it.
 `proxy_tag` names the outbound this one dials through. It behaves the same
 on both kernels:
 
-- The tag is matched without case, as tags are, and the node writes it in
-  the spelling of the outbound it names.
+- The tag is matched ignoring case and spaces around it, as tags are, and
+  the node writes it in the spelling of the outbound it names, which may be
+  a static or custom config outbound. Targets of `custom_route_rules` are
+  matched the same way.
 - `direct` dials directly. On sing-box, a `direct` outbound without options
   cannot be a detour, so the node leaves the detour out, which dials
   directly; a `direct` replaced by one with options is dialed through.
 - `block` refuses every connection of the outbound.
-- A chain that leads back to an outbound already on it is refused when the
-  config is validated.
+- A chain that leads back to an outbound already on it, or to one that does
+  not exist, is refused before the kernel starts, whatever outbounds it
+  passes through. On Xray, a broken chain among static and custom config
+  outbounds alone, with no panel outbound on it, only logs a warning, as
+  it started before; sing-box refuses it.
 
 ## Best Practices
 
