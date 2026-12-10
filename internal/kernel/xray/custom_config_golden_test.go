@@ -15,12 +15,9 @@ import (
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
-// The custom config golden test holds the node to 7f79189's handling of
-// kernel.custom_config and kernel.custom_outbound. The golden file was
-// written by this test on 7f79189 with XBN_GOLDEN_WRITE set to its path.
-// A config that loaded, validated and started there must give the same
-// generated config here and still start; one it refused must still be
-// refused by the node.
+// The custom config golden test compares kernel.custom_config and
+// kernel.custom_outbound with the expectations recorded on 7f79189.
+// The SOCKS fixtures and their snapshots use the flat settings required by Xray.
 
 type goldenCase struct {
 	Name     string           `json:"name"`
@@ -82,7 +79,7 @@ func runGoldenCase(t *testing.T, tc goldenCase) goldenResult {
 		Routes: []panel.RouteRule{{ID: 1, Match: []string{"blocked.example"}, Action: "block"}}}
 	if tc.PanelTag != "" {
 		node.CustomOutbounds = []panel.OutboundConfig{{Tag: tc.PanelTag, Protocol: "socks",
-			Settings: M{"servers": []any{M{"address": "127.0.0.1", "port": 1081}}}}}
+			Settings: M{"address": "127.0.0.1", "port": 1081}}}
 	}
 	spec, err := model.NodeSpecFromPanelValidated(node, kcfg)
 	if err != nil {

@@ -1903,12 +1903,8 @@
         {
           "protocol": "socks",
           "settings": {
-            "servers": [
-              {
-                "address": "127.0.0.1",
-                "port": 1081
-              }
-            ]
+            "address": "127.0.0.1",
+            "port": 1081
           },
           "tag": "Direct"
         },
@@ -2019,12 +2015,8 @@
         {
           "protocol": "socks",
           "settings": {
-            "servers": [
-              {
-                "address": "127.0.0.1",
-                "port": 1081
-              }
-            ]
+            "address": "127.0.0.1",
+            "port": 1081
           },
           "tag": "pwarp"
         },
@@ -2135,12 +2127,8 @@
         {
           "protocol": "socks",
           "settings": {
-            "servers": [
-              {
-                "address": "127.0.0.1",
-                "port": 1081
-              }
-            ]
+            "address": "127.0.0.1",
+            "port": 1081
           },
           "tag": "pwarp"
         },
@@ -2915,12 +2903,8 @@
         {
           "protocol": "socks",
           "settings": {
-            "servers": [
-              {
-                "address": "127.0.0.1",
-                "port": 1081
-              }
-            ]
+            "address": "127.0.0.1",
+            "port": 1081
           },
           "tag": "proxy"
         },

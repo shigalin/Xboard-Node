@@ -88,8 +88,10 @@ func TestRealitySNIRoutingAuthenticatedTrafficAndLifecycle(t *testing.T) {
 	checkProxy := func(name, shortID string) {
 		t.Helper()
 		clientJSON, err := json.Marshal(M{"log": M{"loglevel": "none"}, "outbounds": []M{{"protocol": "vless",
-			"settings": M{"vnext": []M{{"address": "127.0.0.1", "port": port,
-				"users": []M{{"id": uuid, "encryption": "none", "flow": "xtls-rprx-vision"}}}}},
+			"settings": M{
+				"address": "127.0.0.1", "port": port, "id": uuid,
+				"encryption": "none", "flow": "xtls-rprx-vision",
+			},
 			"streamSettings": M{"network": "tcp", "security": "reality", "realitySettings": M{
 				"serverName": name, "fingerprint": "chrome", "password": publicKey, "shortId": shortID}}}}})
 		if err != nil {

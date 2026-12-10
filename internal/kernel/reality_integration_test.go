@@ -86,8 +86,10 @@ func TestLocalRealityWebsiteAuthenticatedTraffic(t *testing.T) {
 			clientJSON, err := json.Marshal(map[string]any{
 				"log": map[string]any{"loglevel": "none"},
 				"outbounds": []any{map[string]any{"protocol": "vless",
-					"settings": map[string]any{"vnext": []any{map[string]any{"address": "127.0.0.1", "port": port,
-						"users": []any{map[string]any{"id": uuid, "encryption": "none", "flow": "xtls-rprx-vision"}}}}},
+					"settings": map[string]any{
+						"address": "127.0.0.1", "port": port, "id": uuid,
+						"encryption": "none", "flow": "xtls-rprx-vision",
+					},
 					"streamSettings": map[string]any{"network": "tcp", "security": "reality",
 						"realitySettings": map[string]any{"serverName": sni, "fingerprint": "chrome", "password": publicKey, "shortId": "abcd"}}}},
 			})

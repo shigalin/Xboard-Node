@@ -16,12 +16,18 @@
     {
       "tag": "us-proxy",
       "protocol": "socks",
-      "settings": {"servers": [{"address": "1.2.3.4", "port": 1080}]},
+      "settings": {"address": "1.2.3.4", "port": 1080},
       "proxy_tag": "warp"
     }
   ]
 }
 ```
+
+`settings` is passed to the kernel in its native format, so field names
+depend on the kernel the node runs. The SOCKS outbound above is written for
+Xray, which accepts only flat settings: the nested `servers` / `vnext` lists
+are refused. On sing-box the same outbound is
+`"settings": {"server": "1.2.3.4", "server_port": 1080}`.
 
 ## Supported Protocols
 
