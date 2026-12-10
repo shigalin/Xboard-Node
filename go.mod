@@ -299,7 +299,7 @@ replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.2
 
 replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261209020841-0bd390a91cd5
 
-replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261210022259-242a7976825e
+replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261210164433-7c09ee538850
 
 replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261209020841-0bd390a91cd5
 
