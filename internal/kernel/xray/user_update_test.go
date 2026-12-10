@@ -52,7 +52,8 @@ func TestFailedAccountInstallRestoresRemovedUsers(t *testing.T) {
 	if err := applyUserChanges(um, "vless", nc, []model.UserSpec{added, replacement}, []model.UserSpec{old}); err == nil {
 		t.Fatal("failed installation reported success")
 	}
-	if len(um.users) != 1 || um.users[oldAccount.Email] != oldAccount {
+	restored := um.users[oldAccount.Email]
+	if len(um.users) != 1 || restored == nil || !restored.Account.Equals(oldAccount.Account) {
 		t.Fatal("rollback did not remove partial additions and restore the old account")
 	}
 }
@@ -106,6 +107,7 @@ func TestRemoveUsersFailureKeepsAuthenticatorAndLimits(t *testing.T) {
 			x := New(config.KernelConfig{Type: "xray"})
 			x.instance, x.users = inst, users
 			x.protocol = "vless"
+			x.nodeConfig = &model.NodeSpec{Protocol: "vless"}
 			x.limitDispatcher = newTestDispatcher()
 			x.userManagerFunc = func() (xrayProxy.UserManager, error) { return um, nil }
 			x.updateDispatcherLimits(users)
