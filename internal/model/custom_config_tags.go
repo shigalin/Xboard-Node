@@ -216,6 +216,36 @@ func validateOutboundTagCollisions(structured []OutboundConfig, additional []out
 	return nil
 }
 
+// builtinOutboundTags returns which of direct and block will exist. Both
+// builders add each unless a panel or kernel.custom_outbound outbound has a
+// tag whose lower case is that name (xray and singbox buildConfig); an
+// outbound tagged exactly that name replaces it. So a tag such as Direct
+// removes direct without replacing it, and a reference to direct must then
+// be refused.
+func builtinOutboundTags(structured []OutboundConfig, static []map[string]any) []string {
+	lower := make(map[string]bool)
+	exact := make(map[string]bool)
+	add := func(tag string) {
+		lower[strings.ToLower(tag)] = true
+		exact[tag] = true
+	}
+	for _, outbound := range structured {
+		add(outbound.Tag)
+	}
+	for _, outbound := range static {
+		if tag, _ := outbound["tag"].(string); tag != "" {
+			add(tag)
+		}
+	}
+	var names []string
+	for _, name := range []string{"direct", "block"} {
+		if !lower[name] || exact[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func additionalTagNames(sources []outboundTagSource) []string {
 	if len(sources) == 0 {
 		return nil

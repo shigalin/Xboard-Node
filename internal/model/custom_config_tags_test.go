@@ -180,3 +180,55 @@ func TestLoadCustomConfigForKernelRejectsForeignDNSOptions(t *testing.T) {
 		})
 	}
 }
+
+// The kernels add direct and block unless a panel or kernel.custom_outbound
+// outbound has that tag in lower case. A tag such as Direct is allowed (a
+// config 7f79189 ran, its first outbound the default), but then direct does
+// not exist, and a reference to it is refused.
+func TestValidateNodeSpec_BuiltinOutboundReferences(t *testing.T) {
+	panelOut := func(tag, proxyTag string) OutboundConfig {
+		return OutboundConfig{Tag: tag, Protocol: "socks", ProxyTag: proxyTag, Settings: map[string]any{"address": "2.2.2.2", "port": 1080}}
+	}
+	rule := func(actionType, target string) []CustomRouteRule {
+		return []CustomRouteRule{{Match: RouteMatch{DomainSuffixes: []string{"example.com"}}, Action: RouteAction{Type: actionType, Target: target}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		panel   []OutboundConfig
+		static  string
+		rules   []CustomRouteRule
+		wantErr string
+	}{
+		{name: "built-in direct", panel: []OutboundConfig{panelOut("a", "direct")}, rules: rule("direct", "")},
+		{name: "static direct replaces it", static: "direct", panel: []OutboundConfig{panelOut("a", "direct")}, rules: rule("route", "direct")},
+		{name: "static Direct without references", static: "Direct"},
+		{name: "static Direct named exactly", static: "Direct", rules: rule("route", "Direct")},
+		{name: "proxy_tag to removed direct", static: "Direct", panel: []OutboundConfig{panelOut("a", "direct")},
+			wantErr: `custom_outbounds[0].proxy_tag references unknown outbound "direct"`},
+		{name: "route target to removed direct", static: "Direct", rules: rule("route", "direct"),
+			wantErr: `custom_route_rules[0].action.target references unknown outbound "direct"`},
+		{name: "direct action with direct removed", static: "Direct", rules: rule("direct", ""),
+			wantErr: `custom_route_rules[0].action.type "direct" needs an outbound tagged exactly "direct"`},
+		{name: "proxy_tag to removed block", panel: []OutboundConfig{panelOut("BLOCK", ""), panelOut("a", "block")},
+			wantErr: `custom_outbounds[1].proxy_tag references unknown outbound "block"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388, Cipher: "aes-128-gcm", KernelType: "xray",
+				CustomOutbounds: tc.panel, CustomRouteRules: tc.rules}
+			kcfg := config.KernelConfig{Type: "xray", CustomConfigData: map[string]any{}}
+			if tc.static != "" {
+				kcfg.CustomOutbound = []map[string]any{{"tag": tc.static, "protocol": "freedom"}}
+			}
+			err := ValidateNodeSpec(spec, kcfg)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

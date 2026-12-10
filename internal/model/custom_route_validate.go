@@ -71,6 +71,13 @@ func ValidateCustomRouteRules(rules []CustomRouteRule, kernelType string, availa
 			if target != "" {
 				return fmt.Errorf("custom_route_rules[%d].action.target is only allowed when action.type is route", i)
 			}
+			// The rule routes to the outbound tagged exactly direct or
+			// block, which a local tag such as Direct removes.
+			if availableTags != nil {
+				if _, ok := availableTags[actionType]; !ok {
+					return fmt.Errorf("custom_route_rules[%d].action.type %q needs an outbound tagged exactly %q", i, rule.Action.Type, actionType)
+				}
+			}
 		default:
 			return fmt.Errorf("custom_route_rules[%d].action.type %q is not supported", i, rule.Action.Type)
 		}

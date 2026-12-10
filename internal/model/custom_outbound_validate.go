@@ -7,15 +7,16 @@ import (
 )
 
 func ValidateCustomOutbounds(outbounds []OutboundConfig) error {
-	return ValidateCustomOutboundsForKernel(outbounds, "")
+	return ValidateCustomOutboundsForKernel(outbounds, "", []string{"direct", "block"})
 }
 
 // ValidateCustomOutboundsForKernel validates the panel outbounds. A proxy_tag
-// names another panel outbound or the built-in direct or block, spelled
-// exactly as that tag: both kernels look the chained outbound up exactly,
-// and panel outbounds do not chain through static or custom config
-// outbounds, which the node passes to the kernel without reading.
-func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string) error {
+// names another panel outbound or one of builtins, the built-in outbounds
+// the kernels will add, spelled exactly as that tag: both kernels look the
+// chained outbound up exactly, and panel outbounds do not chain through
+// static or custom config outbounds, which the node passes to the kernel
+// without reading.
+func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string, builtins []string) error {
 	if len(outbounds) == 0 {
 		return nil
 	}
@@ -33,9 +34,10 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 	}
 
 	seen := make(map[string]struct{}, len(outbounds))
-	chainable := make(map[string]struct{}, len(outbounds)+2)
-	chainable["direct"] = struct{}{}
-	chainable["block"] = struct{}{}
+	chainable := make(map[string]struct{}, len(outbounds)+len(builtins))
+	for _, tag := range builtins {
+		chainable[tag] = struct{}{}
+	}
 
 	for i, outbound := range outbounds {
 		tag := strings.TrimSpace(outbound.Tag)
@@ -111,6 +113,14 @@ func validateOutboundSettings(index int, settings map[string]any) error {
 	for _, reservedKey := range []string{"tag", "protocol", "proxy_tag", "proxyTag"} {
 		if _, exists := settings[reservedKey]; exists {
 			return fmt.Errorf("custom_outbounds[%d].settings.%s is reserved", index, reservedKey)
+		}
+	}
+	// sing-box reads settings as the outbound's own fields, keys without
+	// case, so a detour there would chain the outbound outside proxy_tag,
+	// which may name only panel outbounds, direct or block.
+	for key := range settings {
+		if strings.EqualFold(key, "detour") {
+			return fmt.Errorf("custom_outbounds[%d].settings.%s is reserved; chain with proxy_tag", index, key)
 		}
 	}
 	for _, field := range []string{"server", "uuid", "password", "method", "cipher", "private_key", "secret_key", "privateKey", "secretKey"} {

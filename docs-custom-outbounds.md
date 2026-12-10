@@ -52,8 +52,8 @@ settings (`address`, `port`, ... directly in `settings`): the nested
 }
 ```
 
-`settings` holds the fields of the sing-box outbound itself, without `type`
-and `tag`.
+`settings` holds the fields of the sing-box outbound itself, without `type`,
+`tag` and `detour`; chain with `proxy_tag`.
 
 ## Supported Protocols
 
@@ -94,12 +94,20 @@ on both kernels:
 - It names another `custom_outbounds` entry, `direct` or `block`, spelled
   exactly as that tag, case and spaces included. Panel outbounds do not
   chain through `kernel.custom_outbound` or custom config outbounds; any
-  other value is refused when the config is validated.
+  other value is refused when the config is validated. `settings` must
+  not carry `detour` (in any case): on sing-box it would chain the outbound
+  outside `proxy_tag`.
 - `direct` dials directly. On sing-box, a `direct` outbound without options
   cannot be a detour, so the node leaves the detour out, which dials
   directly; a `direct` replaced by one with options is dialed through.
-  Replacing `direct` in `kernel.custom_outbound` or the custom config is a
-  local choice: the node passes that outbound to the kernel without
+  `direct` and `block` can be replaced only by a `kernel.custom_outbound`
+  or `custom_outbounds` entry tagged exactly `direct` or `block`. The
+  custom config cannot replace them: its outbounds are added after the
+  built-in ones, and the kernel refuses the duplicate tag before it starts.
+  A tag such as `Direct` removes the built-in `direct` without replacing
+  it, so a `proxy_tag`, route target or `direct` route action that needs
+  `direct` is then refused when the config is validated. A local
+  replacement is a local choice: the node passes it to the kernel without
   checking it, its own chain included.
 - `block` refuses every connection of the outbound.
 - A chain that leads back to an outbound already on it is refused when the

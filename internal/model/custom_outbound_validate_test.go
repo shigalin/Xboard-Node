@@ -116,6 +116,16 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			wantErr:   "custom_outbounds[0].settings.proxy_tag is reserved",
 		},
 		{
+			name:      "detour in settings",
+			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"detour": "nat", "server": "2.2.2.2", "server_port": 1080}}},
+			wantErr:   "custom_outbounds[0].settings.detour is reserved; chain with proxy_tag",
+		},
+		{
+			name:      "Detour in settings",
+			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"Detour": "nat", "server": "2.2.2.2", "server_port": 1080}}},
+			wantErr:   "custom_outbounds[0].settings.Detour is reserved; chain with proxy_tag",
+		},
+		{
 			name:      "reserved camel case key in settings",
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"proxyTag": "bad", "server": "2.2.2.2", "server_port": 1080}}},
 			wantErr:   "custom_outbounds[0].settings.proxyTag is reserved",
@@ -134,7 +144,7 @@ func TestValidateCustomOutbounds(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateCustomOutboundsForKernel(tc.outbounds, tc.kernel)
+			err := ValidateCustomOutboundsForKernel(tc.outbounds, tc.kernel, []string{"direct", "block"})
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("expected no error, got %v", err)
 			}
