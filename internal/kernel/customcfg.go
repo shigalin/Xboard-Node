@@ -122,32 +122,3 @@ func mapKeys(m map[string]any) []string {
 	}
 	return keys
 }
-
-// ResolveOutboundTag returns the spelling, among the final outbound tags, of
-// the outbound a reference the node writes (a panel proxy_tag or route
-// target) names. The node's validation matches such references after
-// trimming spaces and without case, as it matches tags, while both kernels
-// look an outbound up exactly; resolving with the same rule keeps the two in
-// step. An exact match wins; otherwise the only tag equal under that rule.
-// With no match, or two, name is returned unchanged and the kernel reports
-// it.
-func ResolveOutboundTag(tags []string, name string) string {
-	want := strings.TrimSpace(name)
-	match := ""
-	found := false
-	for _, tag := range tags {
-		if tag == name {
-			return name
-		}
-		if strings.EqualFold(strings.TrimSpace(tag), want) {
-			if found && match != tag {
-				return name
-			}
-			match, found = tag, true
-		}
-	}
-	if !found {
-		return name
-	}
-	return match
-}

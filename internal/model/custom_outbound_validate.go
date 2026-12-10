@@ -7,10 +7,15 @@ import (
 )
 
 func ValidateCustomOutbounds(outbounds []OutboundConfig) error {
-	return ValidateCustomOutboundsForKernel(outbounds, "", nil)
+	return ValidateCustomOutboundsForKernel(outbounds, "")
 }
 
-func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string, additionalTags []string) error {
+// ValidateCustomOutboundsForKernel validates the panel outbounds. A proxy_tag
+// names another panel outbound or the built-in direct or block, spelled
+// exactly as that tag: both kernels look the chained outbound up exactly,
+// and panel outbounds do not chain through static or custom config
+// outbounds, which the node passes to the kernel without reading.
+func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string) error {
 	if len(outbounds) == 0 {
 		return nil
 	}
@@ -28,15 +33,9 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 	}
 
 	seen := make(map[string]struct{}, len(outbounds))
-	availableTags := make(map[string]struct{}, len(outbounds)+len(additionalTags)+2)
-	availableTags["direct"] = struct{}{}
-	availableTags["block"] = struct{}{}
-	for _, tag := range additionalTags {
-		tag = strings.ToLower(strings.TrimSpace(tag))
-		if tag != "" {
-			availableTags[tag] = struct{}{}
-		}
-	}
+	chainable := make(map[string]struct{}, len(outbounds)+2)
+	chainable["direct"] = struct{}{}
+	chainable["block"] = struct{}{}
 
 	for i, outbound := range outbounds {
 		tag := strings.TrimSpace(outbound.Tag)
@@ -60,22 +59,21 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 			return fmt.Errorf("custom_outbounds[%d].tag duplicates %q", i, tag)
 		}
 		seen[key] = struct{}{}
-		availableTags[key] = struct{}{}
+		chainable[outbound.Tag] = struct{}{}
 	}
 
 	for i, outbound := range outbounds {
 		if outbound.ProxyTag == "" {
 			continue
 		}
-		proxyTag := strings.ToLower(strings.TrimSpace(outbound.ProxyTag))
-		if proxyTag == "" {
+		if strings.TrimSpace(outbound.ProxyTag) == "" {
 			return fmt.Errorf("custom_outbounds[%d].proxy_tag must not be blank", i)
 		}
-		if proxyTag == strings.ToLower(strings.TrimSpace(outbound.Tag)) {
+		if outbound.ProxyTag == outbound.Tag {
 			return fmt.Errorf("custom_outbounds[%d].proxy_tag must not reference itself", i)
 		}
-		if _, exists := availableTags[proxyTag]; !exists {
-			return fmt.Errorf("custom_outbounds[%d].proxy_tag references unknown outbound %q", i, outbound.ProxyTag)
+		if _, exists := chainable[outbound.ProxyTag]; !exists {
+			return fmt.Errorf("custom_outbounds[%d].proxy_tag references unknown outbound %q; use the exact tag of another custom outbound, direct or block", i, outbound.ProxyTag)
 		}
 	}
 
@@ -84,16 +82,17 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 
 // validateProxyTagCycles refuses proxy_tag chains that lead back to an
 // outbound already on the chain. sing-box refuses such a config at start;
-// Xray starts it and every connection through the chain hangs.
+// Xray starts it and every connection through the chain hangs. A chain runs
+// only through panel outbounds, so this sees all of it.
 func validateProxyTagCycles(outbounds []OutboundConfig) error {
 	next := make(map[string]string, len(outbounds))
 	for _, outbound := range outbounds {
 		if outbound.ProxyTag != "" {
-			next[strings.ToLower(strings.TrimSpace(outbound.Tag))] = strings.ToLower(strings.TrimSpace(outbound.ProxyTag))
+			next[outbound.Tag] = outbound.ProxyTag
 		}
 	}
 	for i, outbound := range outbounds {
-		start := strings.ToLower(strings.TrimSpace(outbound.Tag))
+		start := outbound.Tag
 		seen := map[string]bool{start: true}
 		for tag, ok := next[start]; ok; tag, ok = next[tag] {
 			if seen[tag] {

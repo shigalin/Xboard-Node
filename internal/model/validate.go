@@ -78,7 +78,7 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 	}
 	additionalTags := additionalTagNames(additionalOutboundSources)
 	availableTags := buildAvailableOutboundTags(n.CustomOutbounds, additionalTags)
-	if err := ValidateCustomOutboundsForKernel(n.CustomOutbounds, kernelType, additionalTags); err != nil {
+	if err := ValidateCustomOutboundsForKernel(n.CustomOutbounds, kernelType); err != nil {
 		return fmt.Errorf("validate custom outbounds: %w", err)
 	}
 	if err := ValidateCustomRouteRules(n.CustomRouteRules, kernelType, availableTags); err != nil {
@@ -153,20 +153,20 @@ func normalizeKernelType(value string) (string, error) {
 	}
 }
 
+// buildAvailableOutboundTags returns the tags a route target may name, as
+// written: both kernels look a rule's outbound up exactly.
 func buildAvailableOutboundTags(structured []OutboundConfig, rawTags []string) map[string]struct{} {
 	available := map[string]struct{}{
 		"direct": {},
 		"block":  {},
 	}
 	for _, outbound := range structured {
-		tag := strings.ToLower(strings.TrimSpace(outbound.Tag))
-		if tag != "" {
-			available[tag] = struct{}{}
+		if strings.TrimSpace(outbound.Tag) != "" {
+			available[outbound.Tag] = struct{}{}
 		}
 	}
 	for _, tag := range rawTags {
-		tag = strings.ToLower(strings.TrimSpace(tag))
-		if tag != "" {
+		if strings.TrimSpace(tag) != "" {
 			available[tag] = struct{}{}
 		}
 	}

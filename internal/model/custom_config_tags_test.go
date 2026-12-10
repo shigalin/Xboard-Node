@@ -10,29 +10,40 @@ import (
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
-func TestNodeSpecFromPanelValidated_AllowsTargetsFromCustomConfigOutbounds(t *testing.T) {
+// A route target may name a custom config outbound, spelled exactly; a panel
+// outbound's proxy_tag may not, because panel outbounds do not chain through
+// outbounds the node does not read.
+func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T) {
 	dir := t.TempDir()
 	customConfigPath := filepath.Join(dir, "custom.json")
 	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":"wg-exit","protocol":"wireguard"}]}`), 0o644); err != nil {
 		t.Fatalf("write custom config: %v", err)
 	}
-
-	_, err := NodeSpecFromPanelValidated(&panel.NodeConfig{
-		Protocol:   "shadowsocks",
-		ServerPort: 8388,
-		CustomOutbounds: []panel.OutboundConfig{{
-			Tag:      "proxy",
-			Protocol: "socks",
-			ProxyTag: "wg-exit",
-			Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080},
-		}},
-		CustomRouteRules: []panel.CustomRouteRule{{
-			Action: panel.RouteAction{Type: "route", Target: "wg-exit"},
-			Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
-		}},
-	}, config.KernelConfig{Type: "singbox", CustomConfig: customConfigPath})
-	if err != nil {
-		t.Fatalf("expected custom_config outbound tags to be available, got %v", err)
+	validate := func(proxyTag, target string) error {
+		_, err := NodeSpecFromPanelValidated(&panel.NodeConfig{
+			Protocol:   "shadowsocks",
+			ServerPort: 8388,
+			CustomOutbounds: []panel.OutboundConfig{{
+				Tag:      "proxy",
+				Protocol: "socks",
+				ProxyTag: proxyTag,
+				Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080},
+			}},
+			CustomRouteRules: []panel.CustomRouteRule{{
+				Action: panel.RouteAction{Type: "route", Target: target},
+				Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
+			}},
+		}, config.KernelConfig{Type: "singbox", CustomConfig: customConfigPath})
+		return err
+	}
+	if err := validate("", "wg-exit"); err != nil {
+		t.Fatalf("route target naming a custom config outbound refused: %v", err)
+	}
+	if err := validate("", "WG-Exit"); err == nil || !strings.Contains(err.Error(), `action.target references unknown outbound "WG-Exit"`) {
+		t.Fatalf("route target in another case: error = %v, want it refused", err)
+	}
+	if err := validate("wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
+		t.Fatalf("proxy_tag naming a custom config outbound: error = %v, want it refused", err)
 	}
 }
 

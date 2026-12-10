@@ -84,13 +84,31 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "a"`,
 		},
 		{
-			name: "proxy_tag loop spelled in another case",
+			name: "proxy_tag loop further down the chain",
 			outbounds: []OutboundConfig{
-				{Tag: "a", Protocol: "socks", ProxyTag: "B", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
+				{Tag: "a", Protocol: "socks", ProxyTag: "b", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
 				{Tag: "b", Protocol: "socks", ProxyTag: "c", Settings: map[string]any{"server": "3.3.3.3", "server_port": 1080}},
 				{Tag: "c", Protocol: "socks", ProxyTag: "b", Settings: map[string]any{"server": "4.4.4.4", "server_port": 1080}},
 			},
 			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "b"`,
+		},
+		{
+			name: "proxy_tag in another case",
+			outbounds: []OutboundConfig{
+				{Tag: "a", Protocol: "socks", ProxyTag: "B", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
+				{Tag: "b", Protocol: "socks", Settings: map[string]any{"server": "3.3.3.3", "server_port": 1080}},
+			},
+			wantErr: `custom_outbounds[0].proxy_tag references unknown outbound "B"`,
+		},
+		{
+			name:      "proxy_tag with spaces",
+			outbounds: []OutboundConfig{{Tag: "a", Protocol: "socks", ProxyTag: " direct ", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}}},
+			wantErr:   `custom_outbounds[0].proxy_tag references unknown outbound " direct "`,
+		},
+		{
+			name:      "built-in proxy_tag in another case",
+			outbounds: []OutboundConfig{{Tag: "a", Protocol: "socks", ProxyTag: "Direct", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}}},
+			wantErr:   `custom_outbounds[0].proxy_tag references unknown outbound "Direct"`,
 		},
 		{
 			name:      "reserved snake case key in settings",
@@ -116,7 +134,7 @@ func TestValidateCustomOutbounds(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateCustomOutboundsForKernel(tc.outbounds, tc.kernel, nil)
+			err := ValidateCustomOutboundsForKernel(tc.outbounds, tc.kernel)
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("expected no error, got %v", err)
 			}

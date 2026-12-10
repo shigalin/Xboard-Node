@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,69 +96,55 @@ func freeTCPPort(t *testing.T) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// References the node writes, a panel outbound's proxy_tag and a route
-// target, must mean the same on both kernels, and any reference the node's
-// validation accepts must work at the first dial or be refused before start:
-// a kernel that starts and then fails or hangs every connection is the
-// defect. Traffic goes client -> node SOCKS inbound -> panel http outbound
-// "us-proxy" (proxy A) and, when chained, through the panel outbound "hop"
-// (proxy B) or the static outbound "nat" (proxy C) first.
+// A panel outbound's proxy_tag names another panel outbound or the built-in
+// direct or block, spelled exactly; it must mean the same on both kernels and
+// work at the first dial, and validation must refuse anything else. A route
+// target may also name a static outbound, spelled exactly. Traffic goes
+// client -> node SOCKS inbound -> the route target: the panel http outbound
+// "us-proxy" (proxy A), chained through "hop" (proxy B) when asked, or the
+// static http outbound "nat" (proxy C).
 func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 	type kernelCase struct {
 		name   string
 		start  func(config.KernelConfig) kernel.Kernel
 		http   func(port int) map[string]any
 		direct map[string]any // a direct outbound with options, overriding the default
-		// static returns a static http outbound; via, when set, chains it.
-		static func(tag string, port int, via string) map[string]any
+		static func(port int) map[string]any
 	}
 	kernels := []kernelCase{
 		{"xray", func(k config.KernelConfig) kernel.Kernel { return xray.New(k) },
 			func(port int) map[string]any { return map[string]any{"address": "127.0.0.1", "port": port} },
 			map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"domainStrategy": "AsIs"}},
-			func(tag string, port int, via string) map[string]any {
-				m := map[string]any{"tag": tag, "protocol": "http", "settings": map[string]any{"address": "127.0.0.1", "port": port}}
-				if via != "" {
-					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"dialerProxy": via}}
-				}
-				return m
+			func(port int) map[string]any {
+				return map[string]any{"tag": "nat", "protocol": "http", "settings": map[string]any{"address": "127.0.0.1", "port": port}}
 			}},
 		{"singbox", func(k config.KernelConfig) kernel.Kernel { return singbox.New(k) },
 			func(port int) map[string]any { return map[string]any{"server": "127.0.0.1", "server_port": port} },
 			map[string]any{"tag": "direct", "type": "direct", "connect_timeout": "5s"},
-			func(tag string, port int, via string) map[string]any {
-				m := map[string]any{"tag": tag, "type": "http", "server": "127.0.0.1", "server_port": port}
-				if via != "" {
-					m["detour"] = via
-				}
-				return m
+			func(port int) map[string]any {
+				return map[string]any{"tag": "nat", "type": "http", "server": "127.0.0.1", "server_port": port}
 			}},
 	}
 	cases := []struct {
-		name      string
-		proxyTag  string
-		target    string // route target; "us-proxy" when empty
-		override  bool   // replace the default direct with one that has options
-		staticTag string // tag of the static outbound "nat"; "nat" when empty
-		staticVia string // the static outbound's own chain
-		wantOK    bool
-		refused   bool // refused before start
-		via       string
+		name     string
+		proxyTag string
+		target   string // route target; "us-proxy" when empty
+		override bool   // replace the default direct with one that has options
+		refused  bool   // refused by validation
+		wantOK   bool
+		tunnels  [3]int32 // want tunnels through proxies A, B and C
 	}{
-		{name: "direct", proxyTag: "direct", wantOK: true},
-		{name: "Direct", proxyTag: "Direct", wantOK: true},
-		{name: "spaced-direct", proxyTag: " direct ", wantOK: true},
-		{name: "direct-with-options", proxyTag: "direct", override: true, wantOK: true},
-		{name: "hop", proxyTag: "hop", wantOK: true, via: "hop"},
-		{name: "HOP", proxyTag: "HOP", wantOK: true, via: "hop"},
-		{name: "spaced-hop", proxyTag: " hop ", wantOK: true, via: "hop"},
-		{name: "static", proxyTag: "NAT", wantOK: true, via: "nat"},
-		{name: "spaced-static-tag", proxyTag: "nat", staticTag: " nat ", wantOK: true, via: "nat"},
-		{name: "route-target-case", target: "US-Proxy", wantOK: true},
-		{name: "route-target-spaced", target: " us-proxy ", wantOK: true},
-		{name: "block", proxyTag: "block", wantOK: false},
-		{name: "loop-through-static", proxyTag: "nat", staticVia: "us-proxy", refused: true},
-		{name: "loop-through-static-case", proxyTag: "NAT", staticVia: "us-proxy", refused: true},
+		{name: "direct", proxyTag: "direct", wantOK: true, tunnels: [3]int32{1, 0, 0}},
+		{name: "direct-with-options", proxyTag: "direct", override: true, wantOK: true, tunnels: [3]int32{1, 0, 0}},
+		{name: "hop", proxyTag: "hop", wantOK: true, tunnels: [3]int32{1, 1, 0}},
+		{name: "block", proxyTag: "block"},
+		{name: "route-to-static", target: "nat", wantOK: true, tunnels: [3]int32{0, 0, 1}},
+		{name: "Direct", proxyTag: "Direct", refused: true},
+		{name: "HOP", proxyTag: "HOP", refused: true},
+		{name: "spaced-hop", proxyTag: " hop ", refused: true},
+		{name: "chain-through-static", proxyTag: "nat", refused: true},
+		{name: "route-target-case", target: "US-Proxy", refused: true},
+		{name: "route-target-spaced", target: " us-proxy ", refused: true},
 	}
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	users := []model.UserSpec{{ID: 1, UUID: uuid}}
@@ -165,54 +152,40 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(k.name+"/"+tc.name, func(t *testing.T) {
 				echoPort := startEcho(t)
-				proxyA, proxyB, proxyC := startConnectProxy(t), startConnectProxy(t), startConnectProxy(t)
+				proxies := [3]*connectProxy{startConnectProxy(t), startConnectProxy(t), startConnectProxy(t)}
 				port := freeTCPPort(t)
 				target := tc.target
 				if target == "" {
 					target = "us-proxy"
 				}
-				staticTag := tc.staticTag
-				if staticTag == "" {
-					staticTag = "nat"
-				}
 				spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port,
 					CustomOutbounds: []model.OutboundConfig{
-						{Tag: "us-proxy", Protocol: "http", ProxyTag: tc.proxyTag, Settings: k.http(proxyA.port)},
-						{Tag: "hop", Protocol: "http", Settings: k.http(proxyB.port)},
+						{Tag: "us-proxy", Protocol: "http", ProxyTag: tc.proxyTag, Settings: k.http(proxies[0].port)},
+						{Tag: "hop", Protocol: "http", Settings: k.http(proxies[1].port)},
 					},
-					CustomRouteRules: []model.CustomRouteRule{{Name: "to-us-proxy",
+					CustomRouteRules: []model.CustomRouteRule{{Name: "to-target",
 						Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}, Ports: []string{strconv.Itoa(echoPort)}},
 						Action: model.RouteAction{Type: "route", Target: target}}},
 				}
-				kcfg := config.KernelConfig{Type: k.name, ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}}
-				kcfg.CustomOutbound = []map[string]any{k.static(staticTag, proxyC.port, tc.staticVia)}
+				kcfg := config.KernelConfig{Type: k.name, ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{},
+					CustomOutbound: []map[string]any{k.static(proxies[2].port)}}
 				if tc.override {
 					kcfg.CustomOutbound = append(kcfg.CustomOutbound, k.direct)
 				}
-				if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
+				err := model.ValidateNodeSpec(spec, kcfg)
+				if tc.refused {
+					if err == nil || !strings.Contains(err.Error(), "references unknown outbound") {
+						t.Fatalf("validation error = %v, want the reference refused", err)
+					}
+					return
+				}
+				if err != nil {
 					t.Fatal("node validation refused the config:", err)
 				}
 				server := k.start(kcfg)
 				t.Cleanup(server.Stop)
-				checker, ok := server.(interface {
-					CheckConfig(*model.NodeSpec, []model.UserSpec, kernel.TLSCert) error
-				})
-				if !ok {
-					t.Fatal("kernel has no CheckConfig")
-				}
-				checkErr := checker.CheckConfig(spec, users, kernel.TLSCert{})
-				startErr := server.Start(spec, users, kernel.TLSCert{})
-				if tc.refused {
-					if checkErr == nil || startErr == nil {
-						t.Fatalf("broken chain not refused before start: CheckConfig %v, Start %v", checkErr, startErr)
-					}
-					return
-				}
-				if checkErr != nil {
-					t.Fatal("CheckConfig refused the config:", checkErr)
-				}
-				if startErr != nil {
-					t.Fatal("kernel did not start:", startErr)
+				if err := server.Start(spec, users, kernel.TLSCert{}); err != nil {
+					t.Fatal("kernel did not start:", err)
 				}
 
 				dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port),
@@ -236,31 +209,18 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 					}
 					return nil
 				}()
+				got := [3]int32{proxies[0].connects.Load(), proxies[1].connects.Load(), proxies[2].connects.Load()}
 				if tc.wantOK {
 					if echoErr != nil {
 						t.Fatalf("first connection failed: %v", echoErr)
 					}
-					if proxyA.connects.Load() != 1 {
-						t.Fatalf("us-proxy tunnels = %d, want 1", proxyA.connects.Load())
-					}
-					wantB, wantC := int32(0), int32(0)
-					switch tc.via {
-					case "hop":
-						wantB = 1
-					case "nat":
-						wantC = 1
-					}
-					if got := proxyB.connects.Load(); got != wantB {
-						t.Fatalf("hop tunnels = %d, want %d", got, wantB)
-					}
-					if got := proxyC.connects.Load(); got != wantC {
-						t.Fatalf("nat tunnels = %d, want %d", got, wantC)
+					if got != tc.tunnels {
+						t.Fatalf("tunnels through us-proxy, hop, nat = %v, want %v", got, tc.tunnels)
 					}
 					return
 				}
-				if echoErr == nil || proxyA.connects.Load() != 0 {
-					t.Fatalf("reached the target (err %v, tunnels %d); want every connection refused",
-						echoErr, proxyA.connects.Load())
+				if echoErr == nil || got[0] != 0 {
+					t.Fatalf("reached the target (err %v, tunnels %v); want every connection refused", echoErr, got)
 				}
 			})
 		}

@@ -84,26 +84,27 @@ accepts it.
 | `tag` | ✅ | Outbound tag, referenced in routes |
 | `protocol` | ✅ | Protocol type |
 | `settings` | ✅ | Protocol-specific configuration, in the kernel's native format |
-| `proxy_tag` | ❌ | Chain to another outbound (references its tag). Written as `streamSettings.sockopt.dialerProxy` on Xray and `detour` on sing-box; see Chaining |
+| `proxy_tag` | ❌ | Chain to another panel outbound, `direct` or `block` (its exact tag). Written as `streamSettings.sockopt.dialerProxy` on Xray and `detour` on sing-box; see Chaining |
 
 ## Chaining
 
 `proxy_tag` names the outbound this one dials through. It behaves the same
 on both kernels:
 
-- The tag is matched ignoring case and spaces around it, as tags are, and
-  the node writes it in the spelling of the outbound it names, which may be
-  a static or custom config outbound. Targets of `custom_route_rules` are
-  matched the same way.
+- It names another `custom_outbounds` entry, `direct` or `block`, spelled
+  exactly as that tag, case and spaces included. Panel outbounds do not
+  chain through `kernel.custom_outbound` or custom config outbounds; any
+  other value is refused when the config is validated.
 - `direct` dials directly. On sing-box, a `direct` outbound without options
   cannot be a detour, so the node leaves the detour out, which dials
   directly; a `direct` replaced by one with options is dialed through.
 - `block` refuses every connection of the outbound.
-- A chain that leads back to an outbound already on it, or to one that does
-  not exist, is refused before the kernel starts, whatever outbounds it
-  passes through. On Xray, a broken chain among static and custom config
-  outbounds alone, with no panel outbound on it, only logs a warning, as
-  it started before; sing-box refuses it.
+- A chain that leads back to an outbound already on it is refused when the
+  config is validated.
+
+A `custom_route_rules` target may name any outbound: a panel outbound,
+`direct`, `block`, or a `kernel.custom_outbound` or custom config outbound.
+It too must be the exact tag.
 
 ## Best Practices
 

@@ -93,49 +93,10 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 	}
 
 	// Merge panel routes and static config routes
-	routing, nodeRules := buildRouting(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
-	cfg["routing"] = routing
+	cfg["routing"] = buildRouting(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
 
 	mergeCustomXray(cfg, kcfg)
-	resolveNodeReferences(cfg, nc.CustomOutbounds, nodeRules)
 	return cfg
-}
-
-// resolveNodeReferences gives each outbound the node references, the panel
-// outbounds' dialerProxy and the outboundTag of the routing rules the node
-// compiled, the spelling of the outbound it names in the final outbound list,
-// custom config outbounds included. Xray looks both up exactly; a name it
-// does not find still starts, and then every connection through it fails.
-// Static and custom config outbounds and rules keep what they wrote.
-func resolveNodeReferences(cfg M, panelOutbounds []model.OutboundConfig, nodeRules []M) {
-	outbounds, _ := cfg["outbounds"].([]M)
-	tags := make([]string, 0, len(outbounds))
-	for _, ob := range outbounds {
-		if tag, ok := ob["tag"].(string); ok {
-			tags = append(tags, tag)
-		}
-	}
-	for _, rule := range nodeRules {
-		if name, ok := rule["outboundTag"].(string); ok {
-			rule["outboundTag"] = kernel.ResolveOutboundTag(tags, name)
-		}
-	}
-	chained := make(map[string]bool, len(panelOutbounds))
-	for _, oc := range panelOutbounds {
-		if oc.ProxyTag != "" {
-			chained[oc.Tag] = true
-		}
-	}
-	for _, ob := range outbounds {
-		if tag, _ := ob["tag"].(string); !chained[tag] {
-			continue
-		}
-		stream, _ := ob["streamSettings"].(M)
-		sockopt, _ := stream["sockopt"].(M)
-		if name, ok := sockopt["dialerProxy"].(string); ok {
-			sockopt["dialerProxy"] = kernel.ResolveOutboundTag(tags, name)
-		}
-	}
 }
 
 // outboundConfigToXray converts a structured OutboundConfig (from the panel)
@@ -784,20 +745,15 @@ func buildRealitySettings(nc *model.NodeSpec) M {
 	return reality
 }
 
-// buildRouting returns the routing section and the rules in it the node
-// compiled itself, whose outboundTag the node resolves once the outbound list
-// is final. Raw custom rules are not among them.
-func buildRouting(rules []model.RouteRule, customRouteRules []model.CustomRouteRule, customRules []map[string]any) (M, []M) {
-	var xrayRules, nodeRules []M
+func buildRouting(rules []model.RouteRule, customRouteRules []model.CustomRouteRule, customRules []map[string]any) M {
+	var xrayRules []M
 
 	// Structured custom routes now take the highest priority for panel-managed overrides.
 	for _, rule := range customRouteRules {
 		if rule.Disabled {
 			continue
 		}
-		compiled := compileCustomRouteRule(rule)
-		xrayRules = append(xrayRules, compiled...)
-		nodeRules = append(nodeRules, compiled...)
+		xrayRules = append(xrayRules, compileCustomRouteRule(rule)...)
 	}
 
 	// Raw custom routes remain the escape hatch, but no longer outrank structured rules.
@@ -824,15 +780,13 @@ func buildRouting(rules []model.RouteRule, customRouteRules []model.CustomRouteR
 	})
 
 	for _, rule := range rules {
-		compiled := compilePanelRouteRule(rule)
-		xrayRules = append(xrayRules, compiled...)
-		nodeRules = append(nodeRules, compiled...)
+		xrayRules = append(xrayRules, compilePanelRouteRule(rule)...)
 	}
 
 	return M{
 		"domainStrategy": "AsIs",
 		"rules":          xrayRules,
-	}, nodeRules
+	}
 }
 
 func compilePanelRouteRule(rule model.RouteRule) []M {

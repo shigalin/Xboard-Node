@@ -71,8 +71,7 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	// Merge panel routes and static config routes
-	route, nodeRules := buildRoutes(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
-	cfg["route"] = route
+	cfg["route"] = buildRoutes(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
 
 	// Automatically enable rule_set caching (cache_file) when panel routes
 	// reference geoip:/geosite: entries so that the downloaded .srs rule_set
@@ -87,7 +86,6 @@ func buildConfigWith(kcfg config.KernelConfig, nc *model.NodeSpec, users []model
 	}
 
 	mergeCustomSingbox(cfg, kcfg)
-	resolveRouteOutbounds(cfg, nodeRules)
 	if _, custom := cfg["dns"]; !custom {
 		dnsStrategy := "prefer_ipv4"
 		if egress().PreferIPv6() {
@@ -172,20 +170,15 @@ func mergeRouteList(a, b []map[string]any) []map[string]any {
 	return res
 }
 
-// buildRoutes returns the route section and the rules in it the node
-// compiled itself, whose outbound the node resolves once the outbounds are
-// final. Raw custom rules are not among them.
-func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteRule, custom []map[string]any) (M, []M) {
-	var rules, nodeRules []M
+func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteRule, custom []map[string]any) M {
+	var rules []M
 
 	// Structured custom routes now take the highest priority for panel-managed overrides.
 	for _, rule := range customRules {
 		if rule.Disabled {
 			continue
 		}
-		compiled := compileCustomRouteRule(rule)
-		rules = append(rules, compiled...)
-		nodeRules = append(nodeRules, compiled...)
+		rules = append(rules, compileCustomRouteRule(rule)...)
 	}
 
 	// Raw custom routes remain the escape hatch, but no longer outrank structured rules.
@@ -219,35 +212,12 @@ func buildRoutes(panelRoutes []model.RouteRule, customRules []model.CustomRouteR
 	)
 
 	for _, pr := range panelRoutes {
-		compiled := compilePanelRouteRule(pr)
-		rules = append(rules, compiled...)
-		nodeRules = append(nodeRules, compiled...)
+		rules = append(rules, compilePanelRouteRule(pr)...)
 	}
 
 	return M{
 		"final": "direct",
 		"rules": rules,
-	}, nodeRules
-}
-
-// resolveRouteOutbounds gives the outbound of each rule the node compiled the
-// spelling of the outbound or endpoint it names among the final ones, custom
-// config entries included. sing-box looks a rule's outbound up exactly and
-// refuses to start when it finds none.
-func resolveRouteOutbounds(cfg M, nodeRules []M) {
-	var tags []string
-	for _, key := range []string{"outbounds", "endpoints"} {
-		entries, _ := cfg[key].([]M)
-		for _, entry := range entries {
-			if tag, ok := entry["tag"].(string); ok {
-				tags = append(tags, tag)
-			}
-		}
-	}
-	for _, rule := range nodeRules {
-		if name, ok := rule["outbound"].(string); ok {
-			rule["outbound"] = kernel.ResolveOutboundTag(tags, name)
-		}
 	}
 }
 
@@ -524,7 +494,7 @@ func keepDefaultInterface(opts *option.Options) {
 func adjustDecodedOptions(opts *option.Options, spec *model.NodeSpec) {
 	keepDefaultInterface(opts)
 	if spec != nil {
-		resolvePanelDetours(opts, spec.CustomOutbounds)
+		dropEmptyDirectDetours(opts, spec.CustomOutbounds)
 	}
 }
 
@@ -539,21 +509,16 @@ func isEmptyDirect(direct *option.DirectOutboundOptions) bool {
 	})
 }
 
-// resolvePanelDetours makes each panel outbound's proxy_tag a detour sing-box
-// dials through, so a proxy_tag the node's validation accepts works at the
-// first dial, as it does on Xray:
-//
-//   - Validation matches proxy_tag without case, as it matches tags, while
-//     sing-box looks a detour up exactly. The detour takes the spelling of the
-//     outbound or endpoint it matches.
-//   - sing-box refuses a detour to a direct outbound without dialer options,
-//     and only when the first connection dials ("detour to an empty direct
-//     outbound makes no sense"). Such a proxy_tag means dial directly, which
-//     is what an outbound without a detour does, and what Xray's dialerProxy
-//     to a plain freedom outbound does, so the detour is dropped.
+// dropEmptyDirectDetours keeps a panel proxy_tag of direct working at the
+// first dial. sing-box refuses a detour to a direct outbound without dialer
+// options, and only when the first connection dials ("detour to an empty
+// direct outbound makes no sense"). Such a proxy_tag means dial directly,
+// which is what an outbound without a detour does, and what Xray's
+// dialerProxy to a plain freedom outbound does, so the detour is dropped. A
+// direct with options is dialed through.
 //
 // Static and custom config outbounds keep their detour as written.
-func resolvePanelDetours(opts *option.Options, panelOutbounds []model.OutboundConfig) {
+func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.OutboundConfig) {
 	chained := make(map[string]bool, len(panelOutbounds))
 	for _, oc := range panelOutbounds {
 		if oc.ProxyTag != "" {
@@ -563,16 +528,11 @@ func resolvePanelDetours(opts *option.Options, panelOutbounds []model.OutboundCo
 	if len(chained) == 0 {
 		return
 	}
-	tags := make([]string, 0, len(opts.Outbounds)+len(opts.Endpoints))
 	emptyDirect := make(map[string]bool)
 	for _, ob := range opts.Outbounds {
-		tags = append(tags, ob.Tag)
 		if direct, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && isEmptyDirect(direct) {
 			emptyDirect[ob.Tag] = true
 		}
-	}
-	for _, ep := range opts.Endpoints {
-		tags = append(tags, ep.Tag)
 	}
 	for _, ob := range opts.Outbounds {
 		if !chained[ob.Tag] {
@@ -583,14 +543,10 @@ func resolvePanelDetours(opts *option.Options, panelOutbounds []model.OutboundCo
 			continue
 		}
 		dialer := wrapper.TakeDialerOptions()
-		if dialer.Detour == "" {
-			continue
-		}
-		dialer.Detour = kernel.ResolveOutboundTag(tags, dialer.Detour)
 		if emptyDirect[dialer.Detour] {
 			dialer.Detour = ""
+			wrapper.ReplaceDialerOptions(dialer)
 		}
-		wrapper.ReplaceDialerOptions(dialer)
 	}
 }
 
