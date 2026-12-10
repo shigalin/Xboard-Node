@@ -10,11 +10,9 @@ import (
 	"net"
 	"os"
 	"regexp"
-	"strconv"
 	"testing"
 	"time"
 
-	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -152,38 +150,48 @@ func TestReadmeXrayOutboundsWithoutTLS(t *testing.T) {
 
 // The README says a panel vless outbound with Vision needs VLESS
 // Encryption on Xray: with "none" it starts and TCP through it fails.
-// Xray checks this only when it dials, so this dials: client -> Xray SOCKS
-// inbound -> the vless outbound -> a sing-box VLESS server -> echo. The
-// case without flow is the control that the path works.
+// Xray checks this when it dials: after connecting to the server and
+// before it writes the VLESS request header (proxy/vless/outbound,
+// "XTLS only supports TLS and REALITY directly for now"). So the upstream
+// records what it receives: a connection with no bytes is Xray giving up,
+// not a server refusing. Without flow, the header arrives (the control).
 func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	users := []model.UserSpec{{ID: 1, UUID: uuid}}
-	echoPort := startEcho(t)
-	serverPort := freeTCPPort(t)
-	server := singbox.New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
-	t.Cleanup(server.Stop)
-	// The node's own rules send private addresses to block; the echo is one.
-	serverSpec := &model.NodeSpec{Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: serverPort, KernelType: "singbox",
-		CustomRouteRules: []model.CustomRouteRule{{Name: "to-echo",
-			Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}, Ports: []string{strconv.Itoa(echoPort)}},
-			Action: model.RouteAction{Type: "direct"}}}}
-	if err := server.Start(serverSpec, users, kernel.TLSCert{}); err != nil {
-		t.Fatal("VLESS server did not start:", err)
-	}
 	for _, tc := range []struct {
-		flow   string
-		wantOK bool
+		flow        string
+		wantRequest bool
 	}{
 		{"", true},
 		{"xtls-rprx-vision", false},
 	} {
 		t.Run("flow="+tc.flow, func(t *testing.T) {
+			upstream, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { upstream.Close() })
+			// The first read of the first connection: the request, or 0 bytes
+			// when Xray closes it, within 3 s.
+			received := make(chan int, 1)
+			go func() {
+				conn, err := upstream.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				n, _ := conn.Read(make([]byte, 1024))
+				received <- n
+			}()
+
 			port := freeTCPPort(t)
+			target := fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t)) // never reached
 			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port, KernelType: "xray",
 				CustomOutbounds: []model.OutboundConfig{{Tag: "up", Protocol: "vless", Settings: map[string]any{
-					"address": "127.0.0.1", "port": serverPort, "id": uuid, "encryption": "none", "flow": tc.flow}}},
+					"address": "127.0.0.1", "port": upstream.Addr().(*net.TCPAddr).Port, "id": uuid, "encryption": "none", "flow": tc.flow}}},
 				CustomRouteRules: []model.CustomRouteRule{{Name: "to-up",
-					Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}, Ports: []string{strconv.Itoa(echoPort)}},
+					Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}},
 					Action: model.RouteAction{Type: "route", Target: "up"}}},
 			}
 			kcfg := config.KernelConfig{Type: "xray", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}}
@@ -195,29 +203,21 @@ func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
 			if err := node.Start(spec, users, kernel.TLSCert{}); err != nil {
 				t.Fatal("Xray did not start:", err)
 			}
-			dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port),
-				&proxy.Auth{User: uuid, Password: uuid}, &net.Dialer{Timeout: 3 * time.Second})
+			conn, err := dialSOCKS(port, uuid, target)
 			if err != nil {
 				t.Fatal(err)
 			}
-			echoErr := func() error {
-				conn, err := dialer.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", echoPort))
-				if err != nil {
-					return err
+			defer conn.Close()
+			if _, err := io.WriteString(conn, "ping"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case n := <-received:
+				if (n > 0) != tc.wantRequest {
+					t.Fatalf("upstream received %d bytes, want the VLESS request %v", n, tc.wantRequest)
 				}
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(3 * time.Second))
-				if _, err := io.WriteString(conn, "ping"); err != nil {
-					return err
-				}
-				reply := make([]byte, 4)
-				if _, err := io.ReadFull(conn, reply); err != nil {
-					return fmt.Errorf("no echo within 3 s: %w", err)
-				}
-				return nil
-			}()
-			if (echoErr == nil) != tc.wantOK {
-				t.Fatalf("echo error = %v, want success %v", echoErr, tc.wantOK)
+			case <-time.After(5 * time.Second):
+				t.Fatal("Xray did not connect to the upstream within 5 s")
 			}
 		})
 	}

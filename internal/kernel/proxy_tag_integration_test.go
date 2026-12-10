@@ -2,6 +2,7 @@ package kernel_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -84,6 +85,22 @@ func startEcho(t *testing.T) int {
 		}
 	}()
 	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// dialSOCKS opens a connection to target through the node's SOCKS inbound.
+// The 3 s deadline covers the TCP connect and the SOCKS handshake.
+func dialSOCKS(port int, uuid, target string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: uuid, Password: uuid}, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialer.(proxy.ContextDialer).DialContext(ctx, "tcp", target)
+	if err != nil {
+		return nil, fmt.Errorf("SOCKS dial to %s through port %d: %w", target, port, err)
+	}
+	return conn, nil
 }
 
 func freeTCPPort(t *testing.T) int {
@@ -218,13 +235,8 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 					t.Fatal("kernel did not start:", err)
 				}
 
-				dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port),
-					&proxy.Auth{User: uuid, Password: uuid}, &net.Dialer{Timeout: 3 * time.Second})
-				if err != nil {
-					t.Fatal(err)
-				}
 				echoErr := func() error {
-					conn, err := dialer.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", echoPort))
+					conn, err := dialSOCKS(port, uuid, fmt.Sprintf("127.0.0.1:%d", echoPort))
 					if err != nil {
 						return err
 					}
