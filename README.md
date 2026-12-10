@@ -173,6 +173,150 @@ for server sends when the client advertises a nonzero receive rate. The
 server's upload limit caps that rate. A client advertising zero still uses
 the server's BBR path.
 
+### Custom outbounds: the format for each kernel
+
+An outbound is written in the format of the kernel the node runs. The two
+formats are not interchangeable and the node does not convert between them.
+A config that leaves the format below is passed to the kernel as written:
+the kernel may refuse to start, or the outbound may fail when it is first
+used. Keep to the format and the rules in this section.
+
+Which kernel a panel node runs: VLESS runs on Xray; Hysteria and Snell run on
+sing-box; every other protocol runs on `kernel.type` (default `xray`).
+
+**Panel `custom_outbounds`.** Each entry has `tag`, `protocol`, `settings`
+and, to dial through another outbound, `proxy_tag`. Only `settings` differs
+between the kernels.
+
+Xray: `settings` is the `settings` object of an Xray outbound, flat.
+
+<!-- example: xray panel -->
+```json
+{
+  "custom_outbounds": [
+    {
+      "tag": "hop",
+      "protocol": "shadowsocks",
+      "settings": {"address": "5.6.7.8", "port": 8388, "method": "aes-128-gcm", "password": "<password>"}
+    },
+    {
+      "tag": "us-proxy",
+      "protocol": "socks",
+      "settings": {"address": "1.2.3.4", "port": 1080, "user": "<user>", "pass": "<password>"},
+      "proxy_tag": "hop"
+    }
+  ],
+  "custom_route_rules": [
+    {"name": "to-us", "match": {"domain_suffixes": ["example.com"]}, "action": {"type": "route", "target": "us-proxy"}}
+  ]
+}
+```
+
+sing-box: `settings` holds the fields of a sing-box outbound, without `type`
+and `tag`.
+
+<!-- example: singbox panel -->
+```json
+{
+  "custom_outbounds": [
+    {
+      "tag": "hop",
+      "protocol": "shadowsocks",
+      "settings": {"server": "5.6.7.8", "server_port": 8388, "method": "aes-128-gcm", "password": "<password>"}
+    },
+    {
+      "tag": "us-proxy",
+      "protocol": "socks",
+      "settings": {"server": "1.2.3.4", "server_port": 1080, "username": "<user>", "password": "<password>"},
+      "proxy_tag": "hop"
+    }
+  ],
+  "custom_route_rules": [
+    {"name": "to-us", "match": {"domain_suffixes": ["example.com"]}, "action": {"type": "route", "target": "us-proxy"}}
+  ]
+}
+```
+
+| In `settings` | Xray | sing-box |
+|---------------|------|----------|
+| Server | `address`, `port` | `server`, `server_port` |
+| socks, http login | `user`, `pass` | `username`, `password` |
+| shadowsocks | `method`, `password` | `method`, `password` |
+| trojan | write it in the local config (needs TLS) | `password`, `tls` |
+| vless | write it in the local config (needs TLS) | `uuid`, `flow`, `tls` |
+| vmess | `id`, `security` | `uuid`, `security` |
+| TLS, transport | not available: write the outbound in the local config | `tls`, `transport` |
+
+A panel entry on Xray carries `settings` only, so it cannot set TLS or a
+transport. Xray refuses a trojan or vless outbound to a public IP address
+without TLS, so write those two as local outbounds, as below.
+
+**Local `kernel.custom_outbound`.** Each entry is one complete outbound in
+the kernel's own format. Use it when a panel entry cannot express the
+outbound, such as TLS on Xray.
+
+<!-- example: xray local -->
+```yaml
+kernel:
+  type: xray
+  custom_outbound:
+    - tag: tls-proxy
+      protocol: trojan
+      settings: {address: 1.2.3.4, port: 443, password: "<password>"}
+      streamSettings: {security: tls, tlsSettings: {serverName: example.com}}
+```
+
+<!-- example: singbox local -->
+```yaml
+kernel:
+  type: singbox
+  custom_outbound:
+    - type: trojan
+      tag: tls-proxy
+      server: 1.2.3.4
+      server_port: 443
+      password: "<password>"
+      tls: {enabled: true, server_name: example.com}
+```
+
+Rules for both kernels:
+
+- Give every outbound a `tag`, in lower case, unique across the panel
+  entries, `kernel.custom_outbound` and the `kernel.custom_config` file.
+- Do not tag an outbound `direct` or `block`, in any letter case. The node
+  adds both.
+- Refer to an outbound by its tag exactly as written, in `proxy_tag` and in
+  a route `target`. `direct` and `block` may be named too.
+- Chains must end: no outbound may lead back to itself.
+- In panel `settings`, write only the protocol's own fields. Do not write
+  `tag`, `type`, `protocol`, `detour` or `streamSettings` there; chain with
+  `proxy_tag`.
+
+Rules for Xray:
+
+- Write flat `settings` as in the table. The nested `servers` and `vnext`
+  lists are refused, in local outbounds too.
+- Xray ignores fields it does not know. socks or http `settings` written
+  for sing-box start without an error and the outbound does not work, so
+  check the field names against the table.
+- A local vless outbound needs `"encryption": "none"` in `settings`.
+- Write key names in the letter case Xray documents (`tag`, `protocol`,
+  `streamSettings`).
+- A local outbound's `streamSettings.sockopt.dialerProxy` must name an
+  existing outbound.
+
+Rules for sing-box:
+
+- To dial directly, leave `detour` out. A local outbound must not set
+  `detour` to a `direct` outbound, and a `direct` outbound must not set
+  `detour`.
+- `wireguard` and `naive` outbounds do not start. Write WireGuard as an
+  endpoint in the `kernel.custom_config` file.
+
+What the node and each kernel do outside these rules is described in
+[docs-custom-outbounds.md](docs-custom-outbounds.md); route rules are in
+[docs-custom-routes.md](docs-custom-routes.md).
+
 ### Client IPs through an Nginx stream relay
 
 On the relay server, put `stream` at the top level of `nginx.conf`.
