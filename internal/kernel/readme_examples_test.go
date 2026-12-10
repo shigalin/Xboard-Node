@@ -171,9 +171,13 @@ func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { upstream.Close() })
-			// The first read of the first connection: the request, or 0 bytes
-			// when Xray closes it, within 3 s.
-			received := make(chan int, 1)
+			// The first read of the first connection, within 3 s: the request,
+			// or 0 bytes and the error that ended it.
+			type firstRead struct {
+				n   int
+				err error
+			}
+			received := make(chan firstRead, 1)
 			go func() {
 				conn, err := upstream.Accept()
 				if err != nil {
@@ -181,8 +185,8 @@ func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
 				}
 				defer conn.Close()
 				conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-				n, _ := conn.Read(make([]byte, 1024))
-				received <- n
+				n, err := conn.Read(make([]byte, 1024))
+				received <- firstRead{n, err}
 			}()
 
 			port := freeTCPPort(t)
@@ -212,9 +216,12 @@ func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
 				t.Fatal(err)
 			}
 			select {
-			case n := <-received:
-				if (n > 0) != tc.wantRequest {
-					t.Fatalf("upstream received %d bytes, want the VLESS request %v", n, tc.wantRequest)
+			case r := <-received:
+				if (r.n > 0) != tc.wantRequest {
+					t.Fatalf("upstream received %d bytes, want the VLESS request %v", r.n, tc.wantRequest)
+				}
+				if !tc.wantRequest && isTimeout(r.err) {
+					t.Fatalf("upstream waited 3 s with neither a request nor a close (%v); want Xray to close it", r.err)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("Xray did not connect to the upstream within 5 s")

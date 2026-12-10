@@ -3,10 +3,12 @@ package kernel_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -101,6 +103,14 @@ func dialSOCKS(port int, uuid, target string) (net.Conn, error) {
 		return nil, fmt.Errorf("SOCKS dial to %s through port %d: %w", target, port, err)
 	}
 	return conn, nil
+}
+
+// isTimeout reports whether err is a deadline passing: a peer that stayed
+// silent, as opposed to one that refused or closed.
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
 }
 
 func freeTCPPort(t *testing.T) int {
@@ -263,6 +273,9 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 				}
 				if echoErr == nil || got[0] != 0 {
 					t.Fatalf("reached the target (err %v, tunnels %v); want every connection refused", echoErr, got)
+				}
+				if isTimeout(echoErr) {
+					t.Fatalf("connection timed out (%v); want it refused or closed", echoErr)
 				}
 			})
 		}
