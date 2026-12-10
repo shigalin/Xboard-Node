@@ -217,12 +217,12 @@ func validateOutboundTagCollisions(structured []OutboundConfig, additional []out
 }
 
 // builtinOutboundTags returns which of direct and block will exist on Xray;
-// on sing-box the kernel decides (see ValidateNodeSpec). Both
+// on sing-box both names are accepted (see ValidateNodeSpec). Both
 // builders add each unless a panel or kernel.custom_outbound outbound has a
 // tag whose lower case is that name (xray and singbox buildConfig); an
 // outbound tagged exactly that name replaces it. So a tag such as Direct
 // removes direct without replacing it, and a reference to direct must then
-// be refused.
+// be refused. ValidateNodeSpec keeps accepting a removed block.
 func builtinOutboundTags(structured []OutboundConfig, static []map[string]any) []string {
 	lower := make(map[string]bool)
 	exact := make(map[string]bool)

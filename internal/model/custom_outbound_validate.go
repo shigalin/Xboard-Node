@@ -11,14 +11,13 @@ func ValidateCustomOutbounds(outbounds []OutboundConfig) error {
 }
 
 // ValidateCustomOutboundsForKernel validates the panel outbounds. A proxy_tag
-// names another panel outbound or one of builtins, the built-in outbounds
-// the kernels will add, spelled exactly as that tag: both kernels look the
-// chained outbound up exactly, and a proxy_tag does not name static or custom
-// config outbounds, which the node passes to the kernel without reading.
+// names another panel outbound or one of otherTags (the built-in outbounds
+// the kernels will add and the local outbounds), spelled exactly as that
+// tag: both kernels look the chained outbound up exactly.
 // settings is native and not read for chaining: on sing-box a detour there
 // chains the outbound to any outbound, and sing-box refuses a missing target
 // or a loop before start.
-func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string, builtins []string) error {
+func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string, otherTags []string) error {
 	if len(outbounds) == 0 {
 		return nil
 	}
@@ -36,8 +35,8 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 	}
 
 	seen := make(map[string]struct{}, len(outbounds))
-	chainable := make(map[string]struct{}, len(outbounds)+len(builtins))
-	for _, tag := range builtins {
+	chainable := make(map[string]struct{}, len(outbounds)+len(otherTags))
+	for _, tag := range otherTags {
 		chainable[tag] = struct{}{}
 	}
 
@@ -77,21 +76,27 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 			return fmt.Errorf("custom_outbounds[%d].proxy_tag must not reference itself", i)
 		}
 		if _, exists := chainable[outbound.ProxyTag]; !exists {
-			return fmt.Errorf("custom_outbounds[%d].proxy_tag references unknown outbound %q; use the exact tag of another custom outbound, direct or block", i, outbound.ProxyTag)
+			return fmt.Errorf("custom_outbounds[%d].proxy_tag references unknown outbound %q; use the exact tag of another outbound, direct or block", i, outbound.ProxyTag)
 		}
 	}
 
-	return validateProxyTagCycles(outbounds)
+	return validateProxyTagCycles(outbounds, nil)
 }
 
 // validateProxyTagCycles refuses proxy_tag chains that lead back to an
 // outbound already on the chain. sing-box refuses such a config at start;
-// Xray starts it and every connection through the chain hangs. A proxy_tag
-// chain runs only through panel outbounds, so this sees all of it. On Xray
-// settings cannot chain; on sing-box a loop through a native detour is
-// refused by sing-box before start.
-func validateProxyTagCycles(outbounds []OutboundConfig) error {
-	next := make(map[string]string, len(outbounds))
+// Xray starts it, and one connection through the chain makes the process
+// spawn goroutines and allocate without bound (measured: 15000 goroutines
+// and 180 MB in 3 s, still growing after the client left). localNext holds
+// the onward hop of local outbounds, where the node can read one (see
+// xrayLocalDialerProxies); a chain is followed from each panel outbound.
+// On sing-box a loop through a native detour is refused by sing-box before
+// start.
+func validateProxyTagCycles(outbounds []OutboundConfig, localNext map[string]string) error {
+	next := make(map[string]string, len(outbounds)+len(localNext))
+	for tag, hop := range localNext {
+		next[tag] = hop
+	}
 	for _, outbound := range outbounds {
 		if outbound.ProxyTag != "" {
 			next[outbound.Tag] = outbound.ProxyTag
@@ -164,4 +169,55 @@ func asPort(value any) (int, error) {
 	default:
 		return 0, fmt.Errorf("must be an integer")
 	}
+}
+
+// xrayLocalDialerProxies returns, for each tagged local Xray outbound, the
+// outbound its streamSettings.sockopt.dialerProxy names. It is used only to
+// find loops, so an outbound it cannot read with certainty is left out and
+// behaves as before. Keys are matched without regard to case, as Xray's JSON
+// decoding does; an outbound that spells one of them twice is left out,
+// because which spelling Xray takes is not the node's to guess. A loopback
+// outbound is left out too: it hands the connection back to routing and
+// never dials, so its dialerProxy is not a hop.
+func xrayLocalDialerProxies(lists ...[]map[string]any) map[string]string {
+	// field returns the value of the one key that is name in any case.
+	field := func(m map[string]any, name string) (value any, ok bool) {
+		found := 0
+		for key, v := range m {
+			if strings.EqualFold(key, name) {
+				value = v
+				found++
+			}
+		}
+		return value, found == 1
+	}
+	next := make(map[string]string)
+	for _, outbounds := range lists {
+		for _, outbound := range outbounds {
+			tagValue, _ := field(outbound, "tag")
+			tag, _ := tagValue.(string)
+			if tag == "" {
+				continue
+			}
+			protocolValue, ok := field(outbound, "protocol")
+			if protocol, _ := protocolValue.(string); !ok || strings.EqualFold(protocol, "loopback") {
+				continue
+			}
+			stream, ok := field(outbound, "streamSettings")
+			if !ok {
+				continue
+			}
+			streamMap, _ := toMap(stream)
+			sockopt, ok := field(streamMap, "sockopt")
+			if !ok {
+				continue
+			}
+			sockoptMap, _ := toMap(sockopt)
+			hop, ok := field(sockoptMap, "dialerProxy")
+			if name, _ := hop.(string); ok && name != "" {
+				next[tag] = name
+			}
+		}
+	}
+	return next
 }

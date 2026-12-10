@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -80,17 +81,36 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 	builtins := builtinOutboundTags(n.CustomOutbounds, kcfg.CustomOutbound)
 	availableTags := buildAvailableOutboundTags(n.CustomOutbounds, additionalTags, builtins)
 	if kernelType == "singbox" {
-		// sing-box decides which outbounds exist: it refuses a route rule or
-		// a detour that names a missing one when the instance is built,
-		// which every apply path does before it touches the running one. It
-		// also knows tags the node cannot see here (endpoints, tags it
-		// generates for untagged outbounds). Xray starts with a missing
-		// target and drops the connections, so the node checks for it.
+		// On sing-box direct and block are accepted by name, as before
+		// 0b03082: an outbound of that name can come from where the node
+		// does not look (a native endpoint when a local tag such as Direct
+		// removed the built-in one), and sing-box refuses a missing one
+		// before start. On Xray a missing one starts and drops the
+		// connections, so the node checks.
 		builtins = []string{"direct", "block"}
-		availableTags = nil
+		availableTags = buildAvailableOutboundTags(n.CustomOutbounds, additionalTags, builtins)
+	} else if !slices.Contains(builtins, "block") {
+		// On Xray a block that a local tag such as Block removed still
+		// blocks: Xray closes a connection routed to a tag that does not
+		// exist and fails a dial whose dialerProxy names one. Such configs
+		// ran on 579d7e1, so the name stays accepted. A removed direct
+		// drops the connections it should carry and stays refused.
+		builtins = append(builtins, "block")
+		availableTags = buildAvailableOutboundTags(n.CustomOutbounds, additionalTags, builtins)
 	}
-	if err := ValidateCustomOutboundsForKernel(n.CustomOutbounds, kernelType, builtins); err != nil {
+	// A proxy_tag may also name a local outbound (kernel.custom_outbound or
+	// the custom config), as it could on 579d7e1, where such chains ran.
+	chainable := append(slices.Clone(builtins), additionalTags...)
+	if err := ValidateCustomOutboundsForKernel(n.CustomOutbounds, kernelType, chainable); err != nil {
 		return fmt.Errorf("validate custom outbounds: %w", err)
+	}
+	if kernelType == "xray" {
+		// A proxy_tag chain may run on through a local outbound's own
+		// dialerProxy and loop back; Xray starts such a config.
+		customOutbounds, _ := toSliceOfMaps(customConfig["outbounds"])
+		if err := validateProxyTagCycles(n.CustomOutbounds, xrayLocalDialerProxies(kcfg.CustomOutbound, customOutbounds)); err != nil {
+			return fmt.Errorf("validate custom outbounds: %w", err)
+		}
 	}
 	if err := ValidateCustomRouteRules(n.CustomRouteRules, kernelType, availableTags); err != nil {
 		return fmt.Errorf("validate custom route rules: %w", err)

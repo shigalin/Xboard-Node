@@ -10,10 +10,8 @@ import (
 	"github.com/cedar2025/xboard-node/internal/panel"
 )
 
-// On Xray a route target may name a custom config outbound, spelled exactly;
-// a panel outbound's proxy_tag may not, on either kernel, because a proxy_tag
-// does not name outbounds the node does not read. On sing-box the node leaves
-// route targets to the kernel, which refuses a missing one before start.
+// A route target and a panel outbound's proxy_tag may name a custom config
+// outbound, spelled exactly, on both kernels.
 func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T) {
 	dir := t.TempDir()
 	customConfigPath := filepath.Join(dir, "custom.json")
@@ -44,17 +42,26 @@ func TestNodeSpecFromPanelValidated_CustomConfigOutboundsAsTargets(t *testing.T)
 	if err := validate("", "WG-Exit"); err == nil || !strings.Contains(err.Error(), `action.target references unknown outbound "WG-Exit"`) {
 		t.Fatalf("route target in another case: error = %v, want it refused", err)
 	}
-	if err := validate("wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
-		t.Fatalf("proxy_tag naming a custom config outbound: error = %v, want it refused", err)
+	if err := validate("wg-exit", "proxy"); err != nil {
+		t.Fatalf("proxy_tag naming a custom config outbound refused: %v", err)
+	}
+	if err := validate("WG-Exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "WG-Exit"`) {
+		t.Fatalf("proxy_tag in another case: error = %v, want it refused", err)
 	}
 	if err := os.WriteFile(customConfigPath, []byte(`{"outbounds":[{"tag":"wg-exit","type":"direct"}]}`), 0o644); err != nil {
 		t.Fatalf("write custom config: %v", err)
 	}
-	if err := validateFor("singbox", "", "WG-Exit"); err != nil {
-		t.Fatalf("sing-box route target left to the kernel, but validation refused: %v", err)
+	if err := validateFor("singbox", "", "wg-exit"); err != nil {
+		t.Fatalf("sing-box route target naming a custom config outbound refused: %v", err)
 	}
-	if err := validateFor("singbox", "wg-exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "wg-exit"`) {
-		t.Fatalf("sing-box proxy_tag naming a custom config outbound: error = %v, want it refused", err)
+	if err := validateFor("singbox", "", "WG-Exit"); err == nil || !strings.Contains(err.Error(), `action.target references unknown outbound "WG-Exit"`) {
+		t.Fatalf("sing-box route target in another case: error = %v, want it refused", err)
+	}
+	if err := validateFor("singbox", "wg-exit", "proxy"); err != nil {
+		t.Fatalf("sing-box proxy_tag naming a custom config outbound refused: %v", err)
+	}
+	if err := validateFor("singbox", "WG-Exit", "proxy"); err == nil || !strings.Contains(err.Error(), `proxy_tag references unknown outbound "WG-Exit"`) {
+		t.Fatalf("sing-box proxy_tag in another case: error = %v, want it refused", err)
 	}
 
 	// A tag with spaces around it is matched as written: the kernel receives
@@ -195,7 +202,7 @@ func TestLoadCustomConfigForKernelRejectsForeignDNSOptions(t *testing.T) {
 // The kernels add direct and block unless a panel or kernel.custom_outbound
 // outbound has that tag in lower case. A tag such as Direct is allowed (a
 // config 7f79189 ran, its first outbound the default), but then direct does
-// not exist, and a reference to it is refused.
+// not exist, and on Xray a reference to it is refused.
 func TestValidateNodeSpec_BuiltinOutboundReferences(t *testing.T) {
 	panelOut := func(tag, proxyTag string) OutboundConfig {
 		return OutboundConfig{Tag: tag, Protocol: "socks", ProxyTag: proxyTag, Settings: map[string]any{"address": "2.2.2.2", "port": 1080}}
@@ -220,12 +227,17 @@ func TestValidateNodeSpec_BuiltinOutboundReferences(t *testing.T) {
 			wantErr: `custom_route_rules[0].action.target references unknown outbound "direct"`},
 		{name: "direct action with direct removed", static: "Direct", rules: rule("direct", ""),
 			wantErr: `custom_route_rules[0].action.type "direct" needs an outbound tagged exactly "direct"`},
-		{name: "proxy_tag to removed block", panel: []OutboundConfig{panelOut("BLOCK", ""), panelOut("a", "block")},
-			wantErr: `custom_outbounds[1].proxy_tag references unknown outbound "block"`},
+		// A removed block is still accepted on Xray: a connection sent to
+		// a tag that does not exist is closed, which is what block asks for.
+		{name: "proxy_tag to removed block", panel: []OutboundConfig{panelOut("BLOCK", ""), panelOut("a", "block")}},
+		{name: "block action with block removed", static: "Block", rules: rule("block", "")},
+		{name: "route target to removed block", static: "Block", rules: rule("route", "block")},
+		{name: "removed direct with block removed too", static: "Direct", panel: []OutboundConfig{panelOut("Block", "")}, rules: rule("direct", ""),
+			wantErr: `custom_route_rules[0].action.type "direct" needs an outbound tagged exactly "direct"`},
 	} {
-		// sing-box decides which outbounds exist (an endpoint or a tag it
-		// generates may be the direct the node cannot see), so validation
-		// accepts every case here and the kernel refuses a missing one.
+		// On sing-box direct and block are accepted by name: an endpoint
+		// may be the direct the node cannot see, and sing-box refuses a
+		// missing one before start. So validation accepts every case here.
 		t.Run("singbox/"+tc.name, func(t *testing.T) {
 			spec := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388, Cipher: "aes-128-gcm", KernelType: "singbox",
 				CustomOutbounds: tc.panel, CustomRouteRules: tc.rules}
@@ -243,6 +255,83 @@ func TestValidateNodeSpec_BuiltinOutboundReferences(t *testing.T) {
 			kcfg := config.KernelConfig{Type: "xray", CustomConfigData: map[string]any{}}
 			if tc.static != "" {
 				kcfg.CustomOutbound = []map[string]any{{"tag": tc.static, "protocol": "freedom"}}
+			}
+			err := ValidateNodeSpec(spec, kcfg)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// On Xray a proxy_tag chain may continue through a local outbound's own
+// dialerProxy. A chain that loops back that way starts on Xray, and one
+// connection through it grows the process without bound, so validation
+// refuses it. A chain that does not loop is accepted, and an outbound the
+// node cannot read with certainty is left to the kernel as before.
+func TestValidateNodeSpec_XrayLoopThroughLocalOutbound(t *testing.T) {
+	local := func(tag string, extra map[string]any) map[string]any {
+		outbound := map[string]any{"tag": tag, "protocol": "http", "settings": map[string]any{"address": "3.3.3.3", "port": 8080}}
+		for key, value := range extra {
+			outbound[key] = value
+		}
+		return outbound
+	}
+	dialerProxy := func(tag string) map[string]any {
+		return map[string]any{"streamSettings": map[string]any{"sockopt": map[string]any{"dialerProxy": tag}}}
+	}
+	panelOut := func(tag, proxyTag string) OutboundConfig {
+		return OutboundConfig{Tag: tag, Protocol: "socks", ProxyTag: proxyTag, Settings: map[string]any{"address": "2.2.2.2", "port": 1080}}
+	}
+	for _, tc := range []struct {
+		name    string
+		kernel  string
+		panel   []OutboundConfig
+		static  []map[string]any
+		custom  []any
+		wantErr string
+	}{
+		{name: "loop through kernel.custom_outbound", kernel: "xray", panel: []OutboundConfig{panelOut("a", "nat")},
+			static: []map[string]any{local("nat", dialerProxy("a"))}, wantErr: `custom_outbounds[0].proxy_tag chain loops back to "a"`},
+		{name: "loop through the custom config", kernel: "xray", panel: []OutboundConfig{panelOut("a", "nat")},
+			custom: []any{local("nat", dialerProxy("a"))}, wantErr: `custom_outbounds[0].proxy_tag chain loops back to "a"`},
+		{name: "loop with keys in another case", kernel: "xray", panel: []OutboundConfig{panelOut("a", "nat")},
+			static:  []map[string]any{local("nat", map[string]any{"StreamSettings": map[string]any{"SockOpt": map[string]any{"DialerProxy": "a"}}})},
+			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "a"`},
+		{name: "loop among local outbounds behind a panel outbound", kernel: "xray", panel: []OutboundConfig{panelOut("a", "n1")},
+			static:  []map[string]any{local("n1", dialerProxy("n2")), local("n2", dialerProxy("n1"))},
+			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "n1"`},
+		{name: "chain through a local outbound to another panel outbound", kernel: "xray",
+			panel: []OutboundConfig{panelOut("a", "nat"), panelOut("b", "")}, static: []map[string]any{local("nat", dialerProxy("b"))}},
+		{name: "local outbound without onward hop", kernel: "xray", panel: []OutboundConfig{panelOut("a", "nat")},
+			static: []map[string]any{local("nat", nil)}},
+		{name: "loop through a local outbound that spells tag in another case", kernel: "xray", panel: []OutboundConfig{panelOut("a", "n1")},
+			static: []map[string]any{local("n1", dialerProxy("n2")),
+				{"Tag": "n2", "protocol": "http", "settings": map[string]any{"address": "3.3.3.3", "port": 8080}, "streamSettings": dialerProxy("n1")["streamSettings"]}},
+			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "n1"`},
+		// A loopback outbound re-enters routing and never dials.
+		{name: "loopback outbound's dialerProxy is not a hop", kernel: "xray", panel: []OutboundConfig{panelOut("a", "lb")},
+			static: []map[string]any{{"tag": "lb", "protocol": "loopback", "settings": map[string]any{"inboundTag": "x"},
+				"streamSettings": dialerProxy("a")["streamSettings"]}}},
+		// Which of two spellings Xray takes is not guessed.
+		{name: "a key spelled twice is not read", kernel: "xray", panel: []OutboundConfig{panelOut("a", "nat"), panelOut("b", "")},
+			static: []map[string]any{local("nat", map[string]any{"STREAMSETTINGS": dialerProxy("a")["streamSettings"],
+				"streamSettings": dialerProxy("a")["streamSettings"]})}},
+		// sing-box does not read these fields and refuses its own loops.
+		{name: "sing-box is not checked here", kernel: "singbox", panel: []OutboundConfig{panelOut("a", "nat")},
+			static: []map[string]any{local("nat", dialerProxy("a"))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &NodeSpec{Protocol: "shadowsocks", ServerPort: 8388, Cipher: "aes-128-gcm", KernelType: tc.kernel, CustomOutbounds: tc.panel}
+			kcfg := config.KernelConfig{Type: tc.kernel, CustomOutbound: tc.static, CustomConfigData: map[string]any{}}
+			if tc.custom != nil {
+				kcfg.CustomConfigData["outbounds"] = tc.custom
 			}
 			err := ValidateNodeSpec(spec, kcfg)
 			if tc.wantErr == "" {

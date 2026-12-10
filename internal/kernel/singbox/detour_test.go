@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/option"
 	singJSON "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -106,7 +109,7 @@ func TestNativeDetourRefusedBeforeStart(t *testing.T) {
 // The node's detour adjustment must never leave a connection to fail at the
 // first dial: each combination of detour source, chain length and target
 // kind either is refused before start or, after the adjustment, has no
-// detour naming an empty direct. sing-box fails a detour only at the first
+// panel outbound whose detour names an empty direct. sing-box fails a detour only at the first
 // dial when it names an empty direct; a missing target is refused at start.
 func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 	http := func(extra map[string]any) map[string]any {
@@ -143,6 +146,21 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 		{name: "native detour to local empty direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "nat"})}},
 			static: []map[string]any{{"type": "direct", "tag": "nat"}}, detours: map[string]string{"p": ""}},
+		// Outbounds are built-in direct, p, the untagged one, block: sing-box
+		// names the untagged one "2", its index.
+		{name: "native detour to an untagged empty direct", outbounds: []model.OutboundConfig{
+			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
+			static: []map[string]any{{"type": "direct"}}, detours: map[string]string{"p": ""}},
+		{name: "native detour to an untagged direct with options", outbounds: []model.OutboundConfig{
+			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
+			static: []map[string]any{{"type": "direct", "connect_timeout": "5s"}}, detours: map[string]string{"p": "2"}},
+		{name: "panel selector over an empty direct", outbounds: []model.OutboundConfig{
+			{Tag: "p", Protocol: "http", Settings: map[string]any{"type": "selector", "outbounds": []any{"d2"}}}},
+			static: []map[string]any{{"type": "direct", "tag": "d2"}}},
+		{name: "local detour to the built-in direct is left alone", outbounds: []model.OutboundConfig{
+			{Tag: "p", Protocol: "http", Settings: http(nil)}},
+			static:  []map[string]any{{"type": "http", "tag": "nat", "server": "127.0.0.1", "server_port": 3, "detour": "direct"}},
+			detours: map[string]string{"nat": "direct"}},
 		{name: "two hops ending at direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", ProxyTag: "hop", Settings: http(nil)},
 			{Tag: "hop", Protocol: "http", ProxyTag: "direct", Settings: http(nil)}},
@@ -200,11 +218,21 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 				t.Fatal(err)
 			}
 			adjustDecodedOptions(&opts, spec)
-			emptyDirect := make(map[string]bool)
-			for _, ob := range opts.Outbounds {
-				if d, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && isEmptyDirect(d) {
-					emptyDirect[ob.Tag] = true
-				}
+			// Which directs are empty is asked of an instance sing-box
+			// builds from the same config, through the IsEmpty it calls at
+			// the first dial, not worked out again here.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			boxCtx := boxContext(ctx)
+			instance, _, err := New(kcfg).buildBox(boxCtx, spec, testUsers, kernel.TLSCert{}, kernel.DetectEgress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer instance.Close()
+			manager := service.FromContext[adapter.OutboundManager](boxCtx)
+			panelTags := make(map[string]bool)
+			for _, oc := range tc.outbounds {
+				panelTags[oc.Tag] = true
 			}
 			got := make(map[string]string)
 			for _, ob := range opts.Outbounds {
@@ -214,8 +242,16 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 				}
 				detour := wrapper.TakeDialerOptions().Detour
 				got[ob.Tag] = detour
-				if emptyDirect[detour] {
-					t.Errorf("outbound %q dials through the empty direct %q and fails at the first dial", ob.Tag, detour)
+				if detour == "" || !panelTags[ob.Tag] {
+					continue
+				}
+				target, loaded := manager.Outbound(detour)
+				if !loaded {
+					t.Errorf("outbound %q: detour %q not in the instance", ob.Tag, detour)
+					continue
+				}
+				if direct, ok := target.(dialer.DirectDialer); ok && direct.IsEmpty() {
+					t.Errorf("panel outbound %q dials through the empty direct %q and fails at the first dial", ob.Tag, detour)
 				}
 			}
 			for tag, want := range tc.detours {
@@ -224,84 +260,5 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Which directs are empty is asked of the instance sing-box built, so a
-// target the config does not name the way sing-box does is still found: an
-// untagged outbound gets its index as tag. A panel outbound that would fail
-// at the first dial is refused before start; a local one starts, as it did;
-// a selector over an empty direct is not a detour.
-func TestEmptyDirectDetourAskedOfTheInstance(t *testing.T) {
-	http := func(extra map[string]any) map[string]any {
-		m := map[string]any{"server": "127.0.0.1", "server_port": 2}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return m
-	}
-	for _, tc := range []struct {
-		name      string
-		outbounds []model.OutboundConfig
-		static    []map[string]any
-		wantErr   string
-	}{
-		// Outbounds are built-in direct, p, the untagged one (index 2), block.
-		{name: "panel detour to an untagged empty direct",
-			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
-			static:    []map[string]any{{"type": "direct"}},
-			wantErr:   `custom outbound "p" dials through "2", a direct outbound without options`},
-		{name: "panel detour to an untagged direct with options",
-			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
-			static:    []map[string]any{{"type": "direct", "connect_timeout": "5s"}}},
-		{name: "panel proxy_tag direct",
-			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", ProxyTag: "direct", Settings: http(nil)}}},
-		{name: "local detour to the built-in direct",
-			static: []map[string]any{{"type": "http", "tag": "nat", "server": "127.0.0.1", "server_port": 3, "detour": "direct"}}},
-		{name: "panel selector over an empty direct",
-			outbounds: []model.OutboundConfig{{Tag: "p", Protocol: "http", Settings: map[string]any{"type": "selector", "outbounds": []any{"d2"}}}},
-			static:    []map[string]any{{"type": "direct", "tag": "d2"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: 1080, KernelType: "singbox", CustomOutbounds: tc.outbounds}
-			kcfg := config.KernelConfig{Type: "singbox", CustomConfigData: map[string]any{}, CustomOutbound: tc.static}
-			if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
-				t.Fatal("validation refused:", err)
-			}
-			err := New(kcfg).CheckConfig(spec, testUsers, kernel.TLSCert{})
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatal("CheckConfig refused:", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("CheckConfig error = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-// sing-box decides which route targets exist. A tag it generates for an
-// untagged outbound is one, though the node's config never spells it.
-func TestRouteTargetLeftToSingBox(t *testing.T) {
-	rule := func(target string) []model.CustomRouteRule {
-		return []model.CustomRouteRule{{Match: model.RouteMatch{Domains: []string{"example.com"}},
-			Action: model.RouteAction{Type: "route", Target: target}}}
-	}
-	kcfg := config.KernelConfig{Type: "singbox", CustomConfigData: map[string]any{},
-		CustomOutbound: []map[string]any{{"type": "direct"}}} // untagged: sing-box tags it "1"
-	for target, wantErr := range map[string]string{"1": "", "9": "outbound not found: 9"} {
-		spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: 1080, KernelType: "singbox", CustomRouteRules: rule(target)}
-		if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
-			t.Fatalf("target %q: validation refused: %v", target, err)
-		}
-		err := New(kcfg).CheckConfig(spec, testUsers, kernel.TLSCert{})
-		if wantErr == "" && err != nil {
-			t.Fatalf("target %q: CheckConfig refused: %v", target, err)
-		}
-		if wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
-			t.Fatalf("target %q: CheckConfig error = %v, want %q", target, err, wantErr)
-		}
 	}
 }

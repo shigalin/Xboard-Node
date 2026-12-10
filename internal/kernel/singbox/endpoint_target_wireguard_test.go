@@ -10,12 +10,12 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 )
 
-// A native endpoint is a route target sing-box knows and the node's tag
-// collection does not. It may also be the exact direct or block when a local
-// tag such as Direct or Block has removed the built-in one: such configs ran
-// on 579d7e1 and must be applied. Needs the WireGuard endpoint, so it runs
-// in make test-tagged only.
-func TestEndpointAsRouteTarget(t *testing.T) {
+// A native endpoint may be the exact direct or block when a local tag such as
+// Direct or Block has removed the built-in one. The node does not see
+// endpoints, so on sing-box it accepts those two names and leaves their
+// existence to sing-box: such configs ran on 579d7e1 and must be applied.
+// Needs the WireGuard endpoint, so it runs in make test-tagged only.
+func TestEndpointAsBuiltinRouteTarget(t *testing.T) {
 	endpoint := func(tag string) map[string]any {
 		return map[string]any{"type": "wireguard", "tag": tag, "address": []any{"10.9.0.2/32"},
 			"private_key": "YNXtAzepDqRv9H52osJVDQnznT5AM11eCK3ESpwSt04=",
@@ -28,7 +28,6 @@ func TestEndpointAsRouteTarget(t *testing.T) {
 		endpoint string
 		action   model.RouteAction
 	}{
-		{"endpoint by its tag", nil, "wg", model.RouteAction{Type: "route", Target: "wg"}},
 		{"endpoint direct under a local Direct, route target", map[string]any{"type": "direct", "tag": "Direct"}, "direct", model.RouteAction{Type: "route", Target: "direct"}},
 		{"endpoint direct under a local Direct, direct action", map[string]any{"type": "direct", "tag": "Direct"}, "direct", model.RouteAction{Type: "direct"}},
 		{"endpoint block under a local Block, block action", map[string]any{"type": "block", "tag": "Block"}, "block", model.RouteAction{Type: "block"}},

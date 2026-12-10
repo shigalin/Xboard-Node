@@ -73,7 +73,7 @@ func TestNodeSpecFromPanelValidated(t *testing.T) {
 				Action: panel.RouteAction{Type: "route", Target: "missing"},
 				Match:  panel.RouteMatch{DomainSuffixes: []string{"example.com"}},
 			}},
-		}, config.KernelConfig{Type: "xray"})
+		}, config.KernelConfig{Type: "singbox"})
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}

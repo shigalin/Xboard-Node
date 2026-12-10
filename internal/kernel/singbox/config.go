@@ -536,9 +536,14 @@ func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.Outboun
 		return
 	}
 	emptyDirect := make(map[string]bool)
-	for _, ob := range opts.Outbounds {
+	for i, ob := range opts.Outbounds {
 		if direct, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && isEmptyDirect(direct) {
-			emptyDirect[ob.Tag] = true
+			// sing-box names an untagged outbound by its index (box.New).
+			tag := ob.Tag
+			if tag == "" {
+				tag = strconv.Itoa(i)
+			}
+			emptyDirect[tag] = true
 		}
 	}
 	for _, ob := range opts.Outbounds {
