@@ -242,14 +242,17 @@ and `tag`.
 | Server | `address`, `port` | `server`, `server_port` |
 | socks, http login | `user`, `pass` | `username`, `password` |
 | shadowsocks | `method`, `password` | `method`, `password` |
-| trojan | write it in the local config (needs TLS) | `password`, `tls` |
-| vless | write it in the local config (needs TLS) | `uuid`, `flow`, `tls` |
+| trojan | `password` (see below) | `password`, `tls` |
+| vless | `id`, `encryption`, `flow` (see below) | `uuid`, `flow`, `tls` |
 | vmess | `id`, `security` | `uuid`, `security` |
 | TLS, transport | not available: write the outbound in the local config | `tls`, `transport` |
 
 A panel entry on Xray carries `settings` only, so it cannot set TLS or a
-transport. Xray refuses a trojan or vless outbound to a public IP address
-without TLS, so write those two as local outbounds, as below.
+transport. Without TLS, Xray accepts a trojan or vless outbound only to a
+private, loopback or link-local IP address or a local name such as
+`localhost`. A vless outbound whose `encryption` is a VLESS Encryption
+value (from `xray vlessenc`) is accepted to any address. Write any other
+trojan or vless outbound as a local outbound with TLS, as below.
 
 **Local `kernel.custom_outbound`.** Each entry is one complete outbound in
 the kernel's own format. Use it when a panel entry cannot express the
@@ -299,7 +302,8 @@ Rules for Xray:
 - Xray ignores fields it does not know. socks or http `settings` written
   for sing-box start without an error and the outbound does not work, so
   check the field names against the table.
-- A local vless outbound needs `"encryption": "none"` in `settings`.
+- A vless outbound needs `encryption` in `settings`: `"none"`, or a VLESS
+  Encryption value.
 - Write key names in the letter case Xray documents (`tag`, `protocol`,
   `streamSettings`).
 - A local outbound's `streamSettings.sockopt.dialerProxy` must name an

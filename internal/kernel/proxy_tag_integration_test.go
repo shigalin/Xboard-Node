@@ -153,10 +153,11 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		{name: "route-target-case", target: "US-Proxy", refused: true},
 		{name: "route-target-spaced", target: " us-proxy ", refused: true},
 		// Native settings pass through: an empty detour is no detour on
-		// either kernel, and a detour to the empty direct dials directly
-		// (sing-box drops it, Xray ignores the field).
+		// either kernel. Xray ignores a detour; sing-box gets it as written,
+		// and a detour to the empty direct fails at the first dial.
 		{name: "settings-detour-empty", detour: "", wantOK: true, tunnels: [3]int32{1, 0, 0}},
-		{name: "settings-detour-direct", detour: "direct", wantOK: true, tunnels: [3]int32{1, 0, 0}},
+		{name: "settings-detour-direct", detour: "direct", only: "xray", wantOK: true, tunnels: [3]int32{1, 0, 0}},
+		{name: "settings-detour-direct", detour: "direct", only: "singbox"},
 		// On Xray a local Block removes the built-in block, and a
 		// reference to block still blocks: Xray closes a connection sent
 		// to a tag that does not exist. Such configs ran on 579d7e1.

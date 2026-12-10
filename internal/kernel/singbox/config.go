@@ -509,17 +509,16 @@ func isEmptyDirect(direct *option.DirectOutboundOptions) bool {
 	})
 }
 
-// dropEmptyDirectDetours keeps a panel outbound's detour to direct working
-// at the first dial. sing-box refuses a detour to a direct outbound without
-// dialer options, and only when the first connection dials ("detour to an
-// empty direct outbound makes no sense"). Such a detour means dial directly,
+// dropEmptyDirectDetours keeps a panel proxy_tag to direct working at the
+// first dial. sing-box refuses a detour to a direct outbound without dialer
+// options, and only when the first connection dials ("detour to an empty
+// direct outbound makes no sense"). Such a proxy_tag means dial directly,
 // which is what an outbound without a detour does, and what Xray's
 // dialerProxy to a plain freedom outbound does, so the detour is dropped. A
 // direct with options is dialed through.
 //
-// It reads the decoded detour, the one sing-box will use, whether it came
-// from proxy_tag or from the native settings. Static and custom config
-// outbounds keep their detour as written.
+// Only a detour that proxy_tag set is changed. A native detour in settings,
+// and the outbounds of the local config, reach sing-box as written.
 //
 // A direct outbound is never changed, a panel one included (settings may set
 // its type to direct). Whether a direct is empty depends only on its own
@@ -528,26 +527,26 @@ func isEmptyDirect(direct *option.DirectOutboundOptions) bool {
 // of a direct would make it empty under the outbounds that dial through it.
 // sing-box refuses a direct with a detour before start.
 func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.OutboundConfig) {
-	panelTags := make(map[string]bool, len(panelOutbounds))
+	// proxy_tag names an outbound by its tag; validation refuses the names
+	// sing-box gives untagged outbounds.
+	proxyTags := make(map[string]string, len(panelOutbounds))
 	for _, oc := range panelOutbounds {
-		panelTags[oc.Tag] = true
+		if oc.ProxyTag != "" {
+			proxyTags[oc.Tag] = oc.ProxyTag
+		}
 	}
-	if len(panelTags) == 0 {
+	if len(proxyTags) == 0 {
 		return
 	}
 	emptyDirect := make(map[string]bool)
-	for i, ob := range opts.Outbounds {
-		if direct, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && isEmptyDirect(direct) {
-			// sing-box names an untagged outbound by its index (box.New).
-			tag := ob.Tag
-			if tag == "" {
-				tag = strconv.Itoa(i)
-			}
-			emptyDirect[tag] = true
+	for _, ob := range opts.Outbounds {
+		if direct, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && ob.Tag != "" && isEmptyDirect(direct) {
+			emptyDirect[ob.Tag] = true
 		}
 	}
 	for _, ob := range opts.Outbounds {
-		if !panelTags[ob.Tag] || ob.Type == "direct" {
+		proxyTag, ok := proxyTags[ob.Tag]
+		if !ok || ob.Type == "direct" {
 			continue
 		}
 		wrapper, ok := ob.Options.(option.DialerOptionsWrapper)
@@ -555,7 +554,7 @@ func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.Outboun
 			continue
 		}
 		dialer := wrapper.TakeDialerOptions()
-		if emptyDirect[dialer.Detour] {
+		if dialer.Detour == proxyTag && emptyDirect[proxyTag] {
 			dialer.Detour = ""
 			wrapper.ReplaceDialerOptions(dialer)
 		}

@@ -70,8 +70,10 @@ it to the kernel as written and does not police what native fields do. On
 sing-box its fields sit at the outbound's top level, where sing-box matches
 field names case-sensitively, so a `type` there replaces the protocol and a
 `detour` there chains the outbound like `proxy_tag`, to any outbound;
-`proxy_tag`, when set, takes precedence over it. Xray reads `settings` one
-level down and ignores fields it does not know, such as `detour`.
+`proxy_tag`, when set, takes precedence over it. A native `detour` reaches
+sing-box as written: one that names a `direct` outbound without options
+fails at the first dial. Xray reads `settings` one level down and ignores
+fields it does not know, such as `detour`.
 
 ## Supported Protocols
 
@@ -119,15 +121,13 @@ on both kernels:
   config is validated. On sing-box a native `detour` in `settings` can
   chain to any outbound (see above).
 - `direct` dials directly. On sing-box, a `direct` outbound without options
-  cannot be a detour, so the node leaves such a detour of a panel outbound
-  out, whether `proxy_tag` or a native `detour` set it, which dials
-  directly; a `direct` replaced by one with options is dialed through. A
-  `direct` outbound itself cannot have a detour on sing-box: a panel
-  outbound whose native `type` is `direct` and that has a `proxy_tag` or a
-  native `detour` is refused by sing-box before the node starts it. A
-  direct outbound the local config left untagged counts too: sing-box
-  names it by its position among the outbounds, and a panel detour to that
-  name is left out the same way. Local outbounds are not adjusted.
+  cannot be a detour, so when `proxy_tag` names one the node leaves the
+  detour out, which dials directly; a `direct` replaced by one with options
+  is dialed through. A native `detour` in `settings` and the outbounds of
+  the local config are not adjusted. A `direct` outbound itself cannot
+  have a detour on sing-box: a panel outbound whose native `type` is
+  `direct` and that has a `proxy_tag` or a native `detour` is refused by
+  sing-box before the node starts it.
   `direct` and `block` can be replaced only by a `kernel.custom_outbound`
   or `custom_outbounds` entry tagged exactly `direct` or `block`. The
   custom config cannot replace a built-in outbound that exists: its

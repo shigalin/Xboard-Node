@@ -19,8 +19,9 @@ import (
 
 // A panel proxy_tag of direct drops the detour only when direct has no
 // options, which sing-box refuses as a detour; a direct with options is
-// dialed through. Echo and tunnel counts cannot tell the two apart, so this
-// reads the detour the kernel is given.
+// dialed through. A native detour in settings is passed as written. Echo and
+// tunnel counts cannot tell the cases apart, so this reads the detour the
+// kernel is given.
 func TestPanelDetourToDirect(t *testing.T) {
 	withOptions := map[string]any{"tag": "direct", "type": "direct", "connect_timeout": "5s"}
 	for _, tc := range []struct {
@@ -31,7 +32,7 @@ func TestPanelDetourToDirect(t *testing.T) {
 	}{
 		{name: "built-in direct", wantDetour: ""},
 		{name: "direct with options", direct: withOptions, wantDetour: "direct"},
-		{name: "native detour to built-in direct", native: true, wantDetour: ""},
+		{name: "native detour to built-in direct", native: true, wantDetour: "direct"},
 		{name: "native detour to direct with options", direct: withOptions, native: true, wantDetour: "direct"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,20 +138,25 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 		{name: "proxy_tag to built-in direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", ProxyTag: "direct", Settings: http(nil)}},
 			detours: map[string]string{"p": ""}},
+		// A native detour reaches sing-box as written, also where it fails
+		// at the first dial.
 		{name: "native detour to built-in direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "direct"})}},
-			detours: map[string]string{"p": ""}},
+			detours: map[string]string{"p": "direct"}},
 		{name: "proxy_tag to direct with options", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", ProxyTag: "direct", Settings: http(nil)}},
 			static: []map[string]any{directWithOptions}, detours: map[string]string{"p": "direct"}},
 		{name: "native detour to local empty direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "nat"})}},
+			static: []map[string]any{{"type": "direct", "tag": "nat"}}, detours: map[string]string{"p": "nat"}},
+		{name: "proxy_tag to local empty direct", outbounds: []model.OutboundConfig{
+			{Tag: "p", Protocol: "http", ProxyTag: "nat", Settings: http(nil)}},
 			static: []map[string]any{{"type": "direct", "tag": "nat"}}, detours: map[string]string{"p": ""}},
 		// Outbounds are built-in direct, p, the untagged one, block: sing-box
 		// names the untagged one "2", its index.
 		{name: "native detour to an untagged empty direct", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
-			static: []map[string]any{{"type": "direct"}}, detours: map[string]string{"p": ""}},
+			static: []map[string]any{{"type": "direct"}}, detours: map[string]string{"p": "2"}},
 		{name: "native detour to an untagged direct with options", outbounds: []model.OutboundConfig{
 			{Tag: "p", Protocol: "http", Settings: http(map[string]any{"detour": "2"})}},
 			static: []map[string]any{{"type": "direct", "connect_timeout": "5s"}}, detours: map[string]string{"p": "2"}},
@@ -230,9 +236,13 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 			}
 			defer instance.Close()
 			manager := service.FromContext[adapter.OutboundManager](boxCtx)
-			panelTags := make(map[string]bool)
+			// Only proxy_tag is the node's to keep working; native detours
+			// are the operator's.
+			proxyTagged := make(map[string]bool)
 			for _, oc := range tc.outbounds {
-				panelTags[oc.Tag] = true
+				if oc.ProxyTag != "" {
+					proxyTagged[oc.Tag] = true
+				}
 			}
 			got := make(map[string]string)
 			for _, ob := range opts.Outbounds {
@@ -242,7 +252,7 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 				}
 				detour := wrapper.TakeDialerOptions().Detour
 				got[ob.Tag] = detour
-				if detour == "" || !panelTags[ob.Tag] {
+				if detour == "" || !proxyTagged[ob.Tag] {
 					continue
 				}
 				target, loaded := manager.Outbound(detour)
@@ -251,7 +261,7 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 					continue
 				}
 				if direct, ok := target.(dialer.DirectDialer); ok && direct.IsEmpty() {
-					t.Errorf("panel outbound %q dials through the empty direct %q and fails at the first dial", ob.Tag, detour)
+					t.Errorf("panel outbound %q: proxy_tag dials through the empty direct %q and fails at the first dial", ob.Tag, detour)
 				}
 			}
 			for tag, want := range tc.detours {
