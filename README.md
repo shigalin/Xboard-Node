@@ -253,6 +253,10 @@ private, loopback or link-local IP address or a local name such as
 `localhost`. A vless outbound whose `encryption` is a VLESS Encryption
 value (from `xray vlessenc`) is accepted to any address. Write any other
 trojan or vless outbound as a local outbound with TLS, as below.
+`"flow": "xtls-rprx-vision"` carries TCP only over VLESS Encryption, TLS
+or REALITY, so on a panel entry it needs a VLESS Encryption value: with
+`"encryption": "none"` Xray starts, and every TCP connection through the
+outbound fails.
 
 **Local `kernel.custom_outbound`.** Each entry is one complete outbound in
 the kernel's own format. Use it when a panel entry cannot express the

@@ -459,3 +459,40 @@ func TestMissingDefaultInterfaceKeepsNetworkAwake(t *testing.T) {
 		t.Error("the network is paused while only default_interface is missing")
 	}
 }
+
+// proxy_tag: direct and a native detour: direct generate the same config,
+// but the node drops only the first detour after decoding (the empty direct
+// fails as a detour at the first dial). Switching between them changes the
+// outbound the box runs, so Reload must ask for a restart, both ways; the
+// same spec again reloads in place.
+func TestReloadRestartsWhenOnlyTheDecodedDetourChanges(t *testing.T) {
+	users := []model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}}
+	viaProxyTag := model.OutboundConfig{Tag: "p", Protocol: "http", ProxyTag: "direct",
+		Settings: map[string]any{"server": "127.0.0.1", "server_port": 2}}
+	viaNative := model.OutboundConfig{Tag: "p", Protocol: "http",
+		Settings: map[string]any{"server": "127.0.0.1", "server_port": 2, "detour": "direct"}}
+	for _, tc := range []struct {
+		name     string
+		from, to model.OutboundConfig
+	}{
+		{"native detour to proxy_tag", viaNative, viaProxyTag},
+		{"proxy_tag to native detour", viaProxyTag, viaNative},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+			defer s.Stop()
+			spec := func(oc model.OutboundConfig) *model.NodeSpec {
+				return &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", KernelType: "singbox", CustomOutbounds: []model.OutboundConfig{oc}}
+			}
+			if err := s.Start(spec(tc.from), users, kernel.TLSCert{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Reload(spec(tc.from), users, kernel.TLSCert{}); err != nil {
+				t.Fatalf("reload with the running spec: %v, want it applied in place", err)
+			}
+			if err := s.Reload(spec(tc.to), users, kernel.TLSCert{}); !errors.Is(err, errRestartRequired) {
+				t.Fatalf("reload = %v, want errRestartRequired", err)
+			}
+		})
+	}
+}

@@ -230,7 +230,7 @@ func (s *SingBox) buildBox(ctx context.Context, spec *model.NodeSpec, users []mo
 		_ = instance.Close()
 		return nil, configKeys{}, err
 	}
-	return instance, keysOf(cfgMap), nil
+	return instance, keysOf(cfgMap, &opts), nil
 }
 
 // The managers resolve dependencies during Start. Check their graphs before a
@@ -316,8 +316,13 @@ type configKeys struct {
 	exclusive bool
 }
 
-func keysOf(cfgMap M) configKeys {
-	shared := make(M, len(cfgMap))
+// keysOf identifies the parts of a config. opts are the decoded options
+// after adjustDecodedOptions, or nil when only exclusive is read: the node
+// changes detours after decoding (dropEmptyDirectDetours), so the same
+// generated config can start different outbounds, and shared includes the
+// detours the box is given.
+func keysOf(cfgMap M, opts *option.Options) configKeys {
+	shared := make(M, len(cfgMap)+1)
 	var rules M
 	for k, v := range cfgMap {
 		switch k {
@@ -337,6 +342,16 @@ func keysOf(cfgMap M) configKeys {
 		default:
 			shared[k] = v
 		}
+	}
+	if opts != nil {
+		detours := make([]string, len(opts.Outbounds))
+		for i, ob := range opts.Outbounds {
+			if wrapper, ok := ob.Options.(option.DialerOptionsWrapper); ok {
+				detours[i] = wrapper.TakeDialerOptions().Detour
+			}
+		}
+		// Not a sing-box field: the key only sets it apart from cfgMap's.
+		shared["xboard-node: decoded outbound detours"] = detours
 	}
 	sharedData, _ := json.Marshal(shared)
 	routeData, _ := json.Marshal(rules)
@@ -442,7 +457,7 @@ func (s *SingBox) CanReplaceInPlace(spec *model.NodeSpec) bool {
 	}
 	// The candidate may add a controller, cache lock or other exclusive
 	// resource even when the running box has none.
-	if keysOf(buildConfigWith(s.cfg, spec, s.users, s.tls, s.runningEgress)).exclusive {
+	if keysOf(buildConfigWith(s.cfg, spec, s.users, s.tls, s.runningEgress), nil).exclusive {
 		return false
 	}
 	// Generated sing-box inbounds bind the wildcard address.
@@ -745,7 +760,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	// Inbounds and route rules can be swapped in place. Outbounds, DNS and the
 	// rest stay as built, so a change there needs a restart; so does a change
 	// in which inbounds exist (a protocol switch).
-	keys := keysOf(cfgMap)
+	keys := keysOf(cfgMap, &opts)
 	if keys.shared != s.sharedKey || !maps.Equal(inboundTags(opts.Inbounds), inboundTags(prevOpts.Inbounds)) {
 		return errRestartRequired
 	}
@@ -764,7 +779,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	// transport, ...). Users are swapped in place, and a route-only change
 	// leaves the inbound alone, so QUIC sessions on its socket survive.
 	mode := updateOrRecreate
-	if keys.inbounds != keysOf(prevMap).inbounds {
+	if keys.inbounds != keysOf(prevMap, &prevOpts).inbounds {
 		mode = recreateInbound
 	}
 	unchanged := unchangedInbounds(cfgMap, prevMap)

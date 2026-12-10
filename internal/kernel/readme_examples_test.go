@@ -5,10 +5,16 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"testing"
+	"time"
 
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -141,5 +147,78 @@ func TestReadmeXrayOutboundsWithoutTLS(t *testing.T) {
 	}
 	if err := check("vless", map[string]any{"address": "10.0.0.1", "port": 1, "id": id}); err == nil {
 		t.Error("vless without encryption accepted; the README says it is needed")
+	}
+}
+
+// The README says a panel vless outbound with Vision needs VLESS
+// Encryption on Xray: with "none" it starts and TCP through it fails.
+// Xray checks this only when it dials, so this dials: client -> Xray SOCKS
+// inbound -> the vless outbound -> a sing-box VLESS server -> echo. The
+// case without flow is the control that the path works.
+func TestReadmeXrayVisionNeedsEncryption(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	users := []model.UserSpec{{ID: 1, UUID: uuid}}
+	echoPort := startEcho(t)
+	serverPort := freeTCPPort(t)
+	server := singbox.New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+	t.Cleanup(server.Stop)
+	// The node's own rules send private addresses to block; the echo is one.
+	serverSpec := &model.NodeSpec{Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: serverPort, KernelType: "singbox",
+		CustomRouteRules: []model.CustomRouteRule{{Name: "to-echo",
+			Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}, Ports: []string{strconv.Itoa(echoPort)}},
+			Action: model.RouteAction{Type: "direct"}}}}
+	if err := server.Start(serverSpec, users, kernel.TLSCert{}); err != nil {
+		t.Fatal("VLESS server did not start:", err)
+	}
+	for _, tc := range []struct {
+		flow   string
+		wantOK bool
+	}{
+		{"", true},
+		{"xtls-rprx-vision", false},
+	} {
+		t.Run("flow="+tc.flow, func(t *testing.T) {
+			port := freeTCPPort(t)
+			spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port, KernelType: "xray",
+				CustomOutbounds: []model.OutboundConfig{{Tag: "up", Protocol: "vless", Settings: map[string]any{
+					"address": "127.0.0.1", "port": serverPort, "id": uuid, "encryption": "none", "flow": tc.flow}}},
+				CustomRouteRules: []model.CustomRouteRule{{Name: "to-up",
+					Match:  model.RouteMatch{IPCIDRs: []string{"127.0.0.1/32"}, Ports: []string{strconv.Itoa(echoPort)}},
+					Action: model.RouteAction{Type: "route", Target: "up"}}},
+			}
+			kcfg := config.KernelConfig{Type: "xray", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}}
+			if err := model.ValidateNodeSpec(spec, kcfg); err != nil {
+				t.Fatal("validation refused:", err)
+			}
+			node := xray.New(kcfg)
+			t.Cleanup(node.Stop)
+			if err := node.Start(spec, users, kernel.TLSCert{}); err != nil {
+				t.Fatal("Xray did not start:", err)
+			}
+			dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port),
+				&proxy.Auth{User: uuid, Password: uuid}, &net.Dialer{Timeout: 3 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			echoErr := func() error {
+				conn, err := dialer.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", echoPort))
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(3 * time.Second))
+				if _, err := io.WriteString(conn, "ping"); err != nil {
+					return err
+				}
+				reply := make([]byte, 4)
+				if _, err := io.ReadFull(conn, reply); err != nil {
+					return fmt.Errorf("no echo within 3 s: %w", err)
+				}
+				return nil
+			}()
+			if (echoErr == nil) != tc.wantOK {
+				t.Fatalf("echo error = %v, want success %v", echoErr, tc.wantOK)
+			}
+		})
 	}
 }
