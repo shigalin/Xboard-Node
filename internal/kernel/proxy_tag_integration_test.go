@@ -131,6 +131,7 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		target   string // route target; "us-proxy" when empty
 		override bool   // replace the default direct with one that has options
 		static   string // tag of the static outbound; "nat" when empty
+		detour   any    // settings.detour of us-proxy; unset when nil
 		refused  bool   // refused by validation
 		wantOK   bool
 		tunnels  [3]int32 // want tunnels through proxies A, B and C
@@ -148,6 +149,11 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 		{name: "chain-through-static", proxyTag: "nat", refused: true},
 		{name: "route-target-case", target: "US-Proxy", refused: true},
 		{name: "route-target-spaced", target: " us-proxy ", refused: true},
+		// Native settings pass through: an empty detour is no detour on
+		// either kernel, and a detour to the empty direct dials directly
+		// (sing-box drops it, Xray ignores the field).
+		{name: "settings-detour-empty", detour: "", wantOK: true, tunnels: [3]int32{1, 0, 0}},
+		{name: "settings-detour-direct", detour: "direct", wantOK: true, tunnels: [3]int32{1, 0, 0}},
 	}
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	users := []model.UserSpec{{ID: 1, UUID: uuid}}
@@ -165,9 +171,13 @@ func TestPanelProxyTagChainsOnBothKernels(t *testing.T) {
 				if staticTag == "" {
 					staticTag = "nat"
 				}
+				usSettings := k.http(proxies[0].port)
+				if tc.detour != nil {
+					usSettings["detour"] = tc.detour
+				}
 				spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port,
 					CustomOutbounds: []model.OutboundConfig{
-						{Tag: "us-proxy", Protocol: "http", ProxyTag: tc.proxyTag, Settings: k.http(proxies[0].port)},
+						{Tag: "us-proxy", Protocol: "http", ProxyTag: tc.proxyTag, Settings: usSettings},
 						{Tag: "hop", Protocol: "http", Settings: k.http(proxies[1].port)},
 					},
 					CustomRouteRules: []model.CustomRouteRule{{Name: "to-target",

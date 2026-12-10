@@ -13,9 +13,11 @@ func ValidateCustomOutbounds(outbounds []OutboundConfig) error {
 // ValidateCustomOutboundsForKernel validates the panel outbounds. A proxy_tag
 // names another panel outbound or one of builtins, the built-in outbounds
 // the kernels will add, spelled exactly as that tag: both kernels look the
-// chained outbound up exactly, and panel outbounds do not chain through
-// static or custom config outbounds, which the node passes to the kernel
-// without reading.
+// chained outbound up exactly, and a proxy_tag does not name static or custom
+// config outbounds, which the node passes to the kernel without reading.
+// settings is native and not read for chaining: on sing-box a detour there
+// chains the outbound to any outbound, and sing-box refuses a missing target
+// or a loop before start.
 func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType string, builtins []string) error {
 	if len(outbounds) == 0 {
 		return nil
@@ -84,8 +86,10 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 
 // validateProxyTagCycles refuses proxy_tag chains that lead back to an
 // outbound already on the chain. sing-box refuses such a config at start;
-// Xray starts it and every connection through the chain hangs. A chain runs
-// only through panel outbounds, so this sees all of it.
+// Xray starts it and every connection through the chain hangs. A proxy_tag
+// chain runs only through panel outbounds, so this sees all of it. On Xray
+// settings cannot chain; on sing-box a loop through a native detour is
+// refused by sing-box before start.
 func validateProxyTagCycles(outbounds []OutboundConfig) error {
 	next := make(map[string]string, len(outbounds))
 	for _, outbound := range outbounds {
@@ -113,14 +117,6 @@ func validateOutboundSettings(index int, settings map[string]any) error {
 	for _, reservedKey := range []string{"tag", "protocol", "proxy_tag", "proxyTag"} {
 		if _, exists := settings[reservedKey]; exists {
 			return fmt.Errorf("custom_outbounds[%d].settings.%s is reserved", index, reservedKey)
-		}
-	}
-	// sing-box reads settings as the outbound's own fields, keys without
-	// case, so a detour there would chain the outbound outside proxy_tag,
-	// which may name only panel outbounds, direct or block.
-	for key := range settings {
-		if strings.EqualFold(key, "detour") {
-			return fmt.Errorf("custom_outbounds[%d].settings.%s is reserved; chain with proxy_tag", index, key)
 		}
 	}
 	for _, field := range []string{"server", "uuid", "password", "method", "cipher", "private_key", "secret_key", "privateKey", "secretKey"} {

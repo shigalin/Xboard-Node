@@ -115,15 +115,16 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"proxy_tag": "bad", "server": "2.2.2.2", "server_port": 1080}}},
 			wantErr:   "custom_outbounds[0].settings.proxy_tag is reserved",
 		},
+		// settings is native and passed as written: the node does not read
+		// its keys for chaining. sing-box applies a detour there (an empty
+		// one is no detour), Xray ignores it.
+		{
+			name:      "empty detour in settings",
+			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"detour": "", "server": "2.2.2.2", "server_port": 1080}}},
+		},
 		{
 			name:      "detour in settings",
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"detour": "nat", "server": "2.2.2.2", "server_port": 1080}}},
-			wantErr:   "custom_outbounds[0].settings.detour is reserved; chain with proxy_tag",
-		},
-		{
-			name:      "Detour in settings",
-			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"Detour": "nat", "server": "2.2.2.2", "server_port": 1080}}},
-			wantErr:   "custom_outbounds[0].settings.Detour is reserved; chain with proxy_tag",
 		},
 		{
 			name:      "reserved camel case key in settings",
