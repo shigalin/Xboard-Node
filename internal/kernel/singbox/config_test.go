@@ -786,6 +786,40 @@ func TestBuildConfig_OutboundPriority(t *testing.T) {
 	}
 }
 
+// A panel outbound's proxy_tag chains it through another outbound, as
+// sockopt.dialerProxy does on Xray. sing-box's field for it is detour.
+func TestPanelOutboundProxyTagBecomesDetour(t *testing.T) {
+	port := freePort(t)
+	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port,
+		CustomOutbounds: []model.OutboundConfig{
+			{Tag: "hop", Protocol: "socks", Settings: map[string]any{"server": "127.0.0.1", "server_port": 1}},
+			{Tag: "us-proxy", Protocol: "socks", ProxyTag: "hop", Settings: map[string]any{"server": "127.0.0.1", "server_port": 2}},
+		}}
+	data, err := json.Marshal(buildConfig(config.KernelConfig{LogLevel: "error"}, spec, testUsers, kernel.TLSCert{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := singJSON.UnmarshalExtendedContext[option.Options](boxContext(context.Background()), data)
+	if err != nil {
+		t.Fatalf("sing-box refuses a chained panel outbound: %v", err)
+	}
+	detour := "<missing>"
+	for _, ob := range opts.Outbounds {
+		if ob.Tag == "us-proxy" {
+			detour = ob.Options.(*option.SOCKSOutboundOptions).Detour
+		}
+	}
+	if detour != "hop" {
+		t.Fatalf("chained outbound detour = %q, want hop", detour)
+	}
+
+	s := New(config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error", CustomConfigData: map[string]any{}})
+	defer s.Stop()
+	if err := s.Start(spec, testUsers, kernel.TLSCert{}); err != nil {
+		t.Fatalf("sing-box does not start with a chained panel outbound: %v", err)
+	}
+}
+
 func TestBuildConfig_AllProtocols_ValidJSON(t *testing.T) {
 	protocols := []struct {
 		name string

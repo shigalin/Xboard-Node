@@ -154,8 +154,10 @@ func outboundConfigToSingbox(oc model.OutboundConfig) M {
 		}
 	}
 
+	// proxy_tag chains through another outbound: sing-box's dialer field for
+	// it is detour (Xray's is sockopt.dialerProxy).
 	if oc.ProxyTag != "" {
-		m["proxy_tag"] = oc.ProxyTag
+		m["detour"] = oc.ProxyTag
 	}
 	return m
 }
