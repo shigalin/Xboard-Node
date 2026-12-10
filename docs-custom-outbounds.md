@@ -108,17 +108,23 @@ on both kernels:
 - `direct` dials directly. On sing-box, a `direct` outbound without options
   cannot be a detour, so the node leaves such a detour of a panel outbound
   out, whether `proxy_tag` or a native `detour` set it, which dials
-  directly; a `direct` replaced by one with options is dialed through.
+  directly; a `direct` replaced by one with options is dialed through. A
+  `direct` outbound itself cannot have a detour on sing-box: a panel
+  outbound whose native `type` is `direct` and that has a `proxy_tag` or a
+  native `detour` is refused by sing-box before the node starts it.
   `direct` and `block` can be replaced only by a `kernel.custom_outbound`
   or `custom_outbounds` entry tagged exactly `direct` or `block`. The
   custom config cannot replace them: its outbounds are added after the
   built-in ones, and the kernel refuses the duplicate tag before it starts.
   A tag such as `Direct` or `Block` removes the built-in outbound without
   replacing it, so a `proxy_tag`, route target or route action that needs
-  it is then refused when the config is validated. sing-box does not start
-  with such a tag at all: the node's own rules (the default route to
-  `direct`, private addresses to `block`) name the built-in outbound. Xray
-  starts. A local replacement is a local choice: the node passes it to the
+  it is then refused when the config is validated. On sing-box the node's
+  own rules name the built-in outbounds: the default route goes to
+  `direct`, so with a tag such as `Direct` sing-box starts only if the
+  custom config sets `route.final` to an outbound that exists; private
+  addresses go to `block`, and the custom config cannot remove that rule,
+  so with a tag such as `Block` sing-box does not start. Xray starts in
+  both cases. A local replacement is a local choice: the node passes it to the
   kernel without checking it, its own chain included.
 - The built-in `block` refuses every connection of the outbound. A `block`
   replaced by another outbound behaves as that outbound.

@@ -520,6 +520,13 @@ func isEmptyDirect(direct *option.DirectOutboundOptions) bool {
 // It reads the decoded detour, the one sing-box will use, whether it came
 // from proxy_tag or from the native settings. Static and custom config
 // outbounds keep their detour as written.
+//
+// A direct outbound is never changed, a panel one included (settings may set
+// its type to direct). Whether a direct is empty depends only on its own
+// options, so the set of empty directs is the same before and after, and no
+// detour left in place can come to name an empty direct: dropping the detour
+// of a direct would make it empty under the outbounds that dial through it.
+// sing-box refuses a direct with a detour before start.
 func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.OutboundConfig) {
 	panelTags := make(map[string]bool, len(panelOutbounds))
 	for _, oc := range panelOutbounds {
@@ -535,7 +542,7 @@ func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.Outboun
 		}
 	}
 	for _, ob := range opts.Outbounds {
-		if !panelTags[ob.Tag] {
+		if !panelTags[ob.Tag] || ob.Type == "direct" {
 			continue
 		}
 		wrapper, ok := ob.Options.(option.DialerOptionsWrapper)
