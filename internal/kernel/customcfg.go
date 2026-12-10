@@ -122,3 +122,28 @@ func mapKeys(m map[string]any) []string {
 	}
 	return keys
 }
+
+// ResolveOutboundTag returns the spelling, among the final outbound tags, of
+// the outbound a panel proxy_tag names. The node's validation matches
+// proxy_tag without case, as it matches tags, while both kernels look the
+// chained outbound up exactly. An exact match wins; otherwise the only tag
+// equal without case. With no match, or two, name is returned unchanged and
+// the kernel reports it.
+func ResolveOutboundTag(tags []string, name string) string {
+	match := ""
+	for _, tag := range tags {
+		if tag == name {
+			return name
+		}
+		if strings.EqualFold(tag, name) {
+			if match != "" && match != tag {
+				return name
+			}
+			match = tag
+		}
+	}
+	if match == "" {
+		return name
+	}
+	return match
+}

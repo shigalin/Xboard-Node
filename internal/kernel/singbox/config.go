@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -484,6 +485,82 @@ func keepDefaultInterface(opts *option.Options) {
 	if _, warned := warnedAutoDetectIgnored.LoadOrStore(route.DefaultInterface, struct{}{}); !warned {
 		nlog.Core().Warn("sing-box: route.auto_detect_interface is ignored because route.default_interface is set; outbound connections stay on that interface. Remove one of them to silence this warning",
 			"default_interface", route.DefaultInterface)
+	}
+}
+
+// adjustDecodedOptions applies the node's changes to decoded options. Every
+// decode of a node config (CheckConfig and each build) calls it, so the
+// checked options and the started ones agree.
+func adjustDecodedOptions(opts *option.Options, spec *model.NodeSpec) {
+	keepDefaultInterface(opts)
+	if spec != nil {
+		resolvePanelDetours(opts, spec.CustomOutbounds)
+	}
+}
+
+// isEmptyDirect reports whether sing-box calls a direct outbound with these
+// options empty. protocol/direct NewOutbound sets UDPFragmentDefault on its
+// copy of the options and then compares them with this value.
+func isEmptyDirect(direct *option.DirectOutboundOptions) bool {
+	dialer := direct.DialerOptions
+	dialer.UDPFragmentDefault = true
+	return reflect.DeepEqual(dialer, option.DialerOptions{
+		AbstractDialerOptions: option.AbstractDialerOptions{UDPFragmentDefault: true},
+	})
+}
+
+// resolvePanelDetours makes each panel outbound's proxy_tag a detour sing-box
+// dials through, so a proxy_tag the node's validation accepts works at the
+// first dial, as it does on Xray:
+//
+//   - Validation matches proxy_tag without case, as it matches tags, while
+//     sing-box looks a detour up exactly. The detour takes the spelling of the
+//     outbound or endpoint it matches.
+//   - sing-box refuses a detour to a direct outbound without dialer options,
+//     and only when the first connection dials ("detour to an empty direct
+//     outbound makes no sense"). Such a proxy_tag means dial directly, which
+//     is what an outbound without a detour does, and what Xray's dialerProxy
+//     to a plain freedom outbound does, so the detour is dropped.
+//
+// Static and custom config outbounds keep their detour as written.
+func resolvePanelDetours(opts *option.Options, panelOutbounds []model.OutboundConfig) {
+	chained := make(map[string]bool, len(panelOutbounds))
+	for _, oc := range panelOutbounds {
+		if oc.ProxyTag != "" {
+			chained[oc.Tag] = true
+		}
+	}
+	if len(chained) == 0 {
+		return
+	}
+	tags := make([]string, 0, len(opts.Outbounds)+len(opts.Endpoints))
+	emptyDirect := make(map[string]bool)
+	for _, ob := range opts.Outbounds {
+		tags = append(tags, ob.Tag)
+		if direct, ok := ob.Options.(*option.DirectOutboundOptions); ok && ob.Type == "direct" && isEmptyDirect(direct) {
+			emptyDirect[ob.Tag] = true
+		}
+	}
+	for _, ep := range opts.Endpoints {
+		tags = append(tags, ep.Tag)
+	}
+	for _, ob := range opts.Outbounds {
+		if !chained[ob.Tag] {
+			continue
+		}
+		wrapper, ok := ob.Options.(option.DialerOptionsWrapper)
+		if !ok {
+			continue
+		}
+		dialer := wrapper.TakeDialerOptions()
+		if dialer.Detour == "" {
+			continue
+		}
+		dialer.Detour = kernel.ResolveOutboundTag(tags, dialer.Detour)
+		if emptyDirect[dialer.Detour] {
+			dialer.Detour = ""
+		}
+		wrapper.ReplaceDialerOptions(dialer)
 	}
 }
 

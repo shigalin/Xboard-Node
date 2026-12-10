@@ -69,6 +69,30 @@ func TestValidateCustomOutbounds(t *testing.T) {
 			wantErr:   "custom_outbounds[0].settings is required",
 		},
 		{
+			name: "proxy_tag chain without a loop",
+			outbounds: []OutboundConfig{
+				{Tag: "a", Protocol: "socks", ProxyTag: "b", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
+				{Tag: "b", Protocol: "socks", ProxyTag: "direct", Settings: map[string]any{"server": "3.3.3.3", "server_port": 1080}},
+			},
+		},
+		{
+			name: "proxy_tag loop",
+			outbounds: []OutboundConfig{
+				{Tag: "a", Protocol: "socks", ProxyTag: "b", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
+				{Tag: "b", Protocol: "socks", ProxyTag: "a", Settings: map[string]any{"server": "3.3.3.3", "server_port": 1080}},
+			},
+			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "a"`,
+		},
+		{
+			name: "proxy_tag loop spelled in another case",
+			outbounds: []OutboundConfig{
+				{Tag: "a", Protocol: "socks", ProxyTag: "B", Settings: map[string]any{"server": "2.2.2.2", "server_port": 1080}},
+				{Tag: "b", Protocol: "socks", ProxyTag: "c", Settings: map[string]any{"server": "3.3.3.3", "server_port": 1080}},
+				{Tag: "c", Protocol: "socks", ProxyTag: "b", Settings: map[string]any{"server": "4.4.4.4", "server_port": 1080}},
+			},
+			wantErr: `custom_outbounds[0].proxy_tag chain loops back to "b"`,
+		},
+		{
 			name:      "reserved snake case key in settings",
 			outbounds: []OutboundConfig{{Tag: "proxy", Protocol: "socks", Settings: map[string]any{"proxy_tag": "bad", "server": "2.2.2.2", "server_port": 1080}}},
 			wantErr:   "custom_outbounds[0].settings.proxy_tag is reserved",

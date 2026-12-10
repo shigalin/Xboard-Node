@@ -79,6 +79,29 @@ func ValidateCustomOutboundsForKernel(outbounds []OutboundConfig, kernelType str
 		}
 	}
 
+	return validateProxyTagCycles(outbounds)
+}
+
+// validateProxyTagCycles refuses proxy_tag chains that lead back to an
+// outbound already on the chain. sing-box refuses such a config at start;
+// Xray starts it and every connection through the chain hangs.
+func validateProxyTagCycles(outbounds []OutboundConfig) error {
+	next := make(map[string]string, len(outbounds))
+	for _, outbound := range outbounds {
+		if outbound.ProxyTag != "" {
+			next[strings.ToLower(strings.TrimSpace(outbound.Tag))] = strings.ToLower(strings.TrimSpace(outbound.ProxyTag))
+		}
+	}
+	for i, outbound := range outbounds {
+		start := strings.ToLower(strings.TrimSpace(outbound.Tag))
+		seen := map[string]bool{start: true}
+		for tag, ok := next[start]; ok; tag, ok = next[tag] {
+			if seen[tag] {
+				return fmt.Errorf("custom_outbounds[%d].proxy_tag chain loops back to %q", i, tag)
+			}
+			seen[tag] = true
+		}
+	}
 	return nil
 }
 

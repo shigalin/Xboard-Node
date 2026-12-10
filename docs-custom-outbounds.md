@@ -84,7 +84,21 @@ accepts it.
 | `tag` | ✅ | Outbound tag, referenced in routes |
 | `protocol` | ✅ | Protocol type |
 | `settings` | ✅ | Protocol-specific configuration, in the kernel's native format |
-| `proxy_tag` | ❌ | Chain to another outbound (references its tag). Written as `streamSettings.sockopt.dialerProxy` on Xray and `detour` on sing-box |
+| `proxy_tag` | ❌ | Chain to another outbound (references its tag). Written as `streamSettings.sockopt.dialerProxy` on Xray and `detour` on sing-box; see Chaining |
+
+## Chaining
+
+`proxy_tag` names the outbound this one dials through. It behaves the same
+on both kernels:
+
+- The tag is matched without case, as tags are, and the node writes it in
+  the spelling of the outbound it names.
+- `direct` dials directly. On sing-box, a `direct` outbound without options
+  cannot be a detour, so the node leaves the detour out, which dials
+  directly; a `direct` replaced by one with options is dialed through.
+- `block` refuses every connection of the outbound.
+- A chain that leads back to an outbound already on it is refused when the
+  config is validated.
 
 ## Best Practices
 

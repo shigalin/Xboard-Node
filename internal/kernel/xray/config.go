@@ -96,7 +96,41 @@ func buildConfig(kcfg config.KernelConfig, nc *model.NodeSpec, users []model.Use
 	cfg["routing"] = buildRouting(nc.Routes, nc.CustomRouteRules, mergeRouteList(nc.CustomRoutes, kcfg.CustomRoute))
 
 	mergeCustomXray(cfg, kcfg)
+	resolvePanelDialerProxies(cfg, nc.CustomOutbounds)
 	return cfg
+}
+
+// resolvePanelDialerProxies gives each panel outbound's dialerProxy the
+// spelling of the outbound it names in the final outbound list, custom config
+// outbounds included. Xray looks dialerProxy up exactly; a name it does not
+// find still starts, and then every connection of the outbound fails.
+func resolvePanelDialerProxies(cfg M, panelOutbounds []model.OutboundConfig) {
+	chained := make(map[string]bool, len(panelOutbounds))
+	for _, oc := range panelOutbounds {
+		if oc.ProxyTag != "" {
+			chained[oc.Tag] = true
+		}
+	}
+	outbounds, _ := cfg["outbounds"].([]M)
+	if len(chained) == 0 || len(outbounds) == 0 {
+		return
+	}
+	tags := make([]string, 0, len(outbounds))
+	for _, ob := range outbounds {
+		if tag, ok := ob["tag"].(string); ok {
+			tags = append(tags, tag)
+		}
+	}
+	for _, ob := range outbounds {
+		if tag, _ := ob["tag"].(string); !chained[tag] {
+			continue
+		}
+		stream, _ := ob["streamSettings"].(M)
+		sockopt, _ := stream["sockopt"].(M)
+		if name, ok := sockopt["dialerProxy"].(string); ok {
+			sockopt["dialerProxy"] = kernel.ResolveOutboundTag(tags, name)
+		}
+	}
 }
 
 // outboundConfigToXray converts a structured OutboundConfig (from the panel)
