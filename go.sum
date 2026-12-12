@@ -817,8 +817,8 @@ github.com/sagernet/ws v0.0.0-20231204124109-acfe8907c854 h1:6uUiZcDRnZSAegryaUG
 github.com/sagernet/ws v0.0.0-20231204124109-acfe8907c854/go.mod h1:LtfoSK3+NG57tvnVEHgcuBW9ujgE8enPSgzgwStwCAA=
 github.com/sean-/seed v0.0.0-20170313163322-e2103e2c3529/go.mod h1:DxrIzT+xaE7yg65j358z/aeFdxmN0P9QXhEzd20vsDc=
 github.com/sergi/go-diff v1.0.0/go.mod h1:0CfEIISq7TuYL3j771MWULgwwjU+GofnZX9QAmXWZgo=
-github.com/shigalin/Xray-core v0.0.0-20261212065522-2b7d044b7af5 h1:0l+1I5LmAO/n2+8/HRJnFoujFtKKsvQ1/tJJfPvesb0=
-github.com/shigalin/Xray-core v0.0.0-20261212065522-2b7d044b7af5/go.mod h1:L3wAQ4IW+/qN0EK4FIt8XXjCxR/gvf2gfNNWqHJ2jJk=
+github.com/shigalin/Xray-core v0.0.0-20261212071334-91c6bffc2062 h1:AnxUieQSodlhKIR5c0ssstVPXy3ItZZo7GC7Z0WWMCI=
+github.com/shigalin/Xray-core v0.0.0-20261212071334-91c6bffc2062/go.mod h1:L3wAQ4IW+/qN0EK4FIt8XXjCxR/gvf2gfNNWqHJ2jJk=
 github.com/shigalin/sing-box v1.13.2-0.20261209020841-0bd390a91cd5 h1:J7q91s+6v70eNMQbxsm29Bne0VikUav2PTyYc5AHhzQ=
 github.com/shigalin/sing-box v1.13.2-0.20261209020841-0bd390a91cd5/go.mod h1:Q81uul/dR33dou9b/mJ5hnwVisU/ASaxr8V0BByJmRQ=
 github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261209020841-0bd390a91cd5 h1:buozJjuo2Bwwl8ZLqPoOBvQx9SnrUnUM1//fsmNCE5A=
