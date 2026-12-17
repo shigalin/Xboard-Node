@@ -121,10 +121,9 @@ func testFailedUpdateRestoresShadowsocks(t *testing.T, cipher string) {
 		if err := client.Start(); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
 		tcpErr = func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
 			conn, err := xrayCore.Dial(ctx, client, net.TCPDestination(net.LocalHostIP, net.Port(tcpPort)))
 			if err != nil {
 				return err
@@ -140,26 +139,38 @@ func testFailedUpdateRestoresShadowsocks(t *testing.T, cipher string) {
 			}
 			return nil
 		}()
-		udpErr = func() error {
+		udpAttempt := func() error {
+			// A rejected TCP dial may consume its entire timeout. Give UDP its own
+			// budget and cancel the connection since DialUDP ignores read deadlines.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			conn, err := xrayCore.DialUDP(ctx, client)
 			if err != nil {
 				return err
 			}
 			defer conn.Close()
+			timer := time.AfterFunc(time.Second, cancel)
+			defer timer.Stop()
 			target := &stdnet.UDPAddr{IP: stdnet.IPv4(127, 0, 0, 1), Port: udpPort}
 			reply := make([]byte, 64)
-			// UDP may drop the first datagram while the session starts.
-			for attempt := 0; attempt < 3; attempt++ {
-				if _, err := conn.WriteTo([]byte("udp ping"), target); err != nil {
-					return err
-				}
-				conn.SetReadDeadline(time.Now().Add(time.Second))
-				if n, _, err := conn.ReadFrom(reply); err == nil && string(reply[:n]) == "udp ping" {
-					return nil
-				}
+			if _, err := conn.WriteTo([]byte("udp ping"), target); err != nil {
+				return err
 			}
-			return errors.New("no UDP echo after 3 datagrams, 1 s each")
-		}()
+			n, _, err := conn.ReadFrom(reply)
+			if err != nil {
+				return err
+			}
+			if string(reply[:n]) != "udp ping" {
+				return errors.New("unexpected UDP echo")
+			}
+			return nil
+		}
+		// UDP may drop the first datagram while the session starts.
+		for range 3 {
+			if udpErr = udpAttempt(); udpErr == nil {
+				break
+			}
+		}
 		return tcpErr, udpErr
 	}
 
