@@ -5,67 +5,35 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"reflect"
 	"sync"
 	"sync/atomic"
-	_ "unsafe"
 
-	xrayDispatcher "github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
+	xrayCore "github.com/xtls/xray-core/core"
 
 	"github.com/cedar2025/xboard-node/internal/limiter"
-	"github.com/cedar2025/xboard-node/internal/nlog"
 )
 
-// Access xray's internal config creator registry so we can replace the
-// default dispatcher factory with ours. This runs AFTER xray's init()
-// functions because our package imports xray (dependency order guarantee).
-//
-//go:linkname typeCreatorRegistry github.com/xtls/xray-core/common.typeCreatorRegistry
-var typeCreatorRegistry map[reflect.Type]common.ConfigCreator
-
-var origDispatcherFactory common.ConfigCreator
-
-// globalLimitDispatcher is set when the factory creates a LimitDispatcher.
-// The Xray kernel reads it to configure limits and get connections.
-var globalLimitDispatcher atomic.Pointer[LimitDispatcher]
-
-func init() {
-	configType := reflect.TypeOf((*xrayDispatcher.Config)(nil))
-	origDispatcherFactory = typeCreatorRegistry[configType]
-	typeCreatorRegistry[configType] = limitDispatcherFactory
-}
-
-func limitDispatcherFactory(ctx context.Context, config interface{}) (interface{}, error) {
-	orig, err := origDispatcherFactory(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-	inner, ok := orig.(routing.Dispatcher)
-	if !ok {
-		return orig, nil
-	}
-	ld := &LimitDispatcher{
-		inner:     orig,
-		innerDisp: inner,
-		devices:   limiter.NewDeviceManager(0),
-	}
-	globalLimitDispatcher.Store(ld)
-	nlog.Core().Debug("xray: limit dispatcher installed")
-	return ld, nil
+// newXrayInstance installs admission only on this instance, including internal dispatches.
+func newXrayInstance(cfg *xrayCore.Config) (*xrayCore.Instance, *LimitDispatcher, error) {
+	var ld *LimitDispatcher
+	inst, err := xrayCore.NewWithDispatcher(context.Background(), cfg, func(inner xrayCore.Dispatcher) xrayCore.Dispatcher {
+		ld = &LimitDispatcher{innerDisp: inner, devices: limiter.NewDeviceManager(0)}
+		return ld
+	})
+	return inst, ld, err
 }
 
 // LimitDispatcher adapts Xray links to the shared online-IP policy.
 type LimitDispatcher struct {
-	inner           interface{}
-	innerDisp       routing.Dispatcher
+	sniRouter       *realitySNIRouterLease
+	innerDisp       xrayCore.Dispatcher
 	mu              sync.RWMutex
 	devices         *limiter.DeviceManager
 	directTCP       bool   // set before the instance starts
@@ -141,7 +109,7 @@ func (d *LimitDispatcher) clientSource(ctx context.Context) limiter.TCPSource {
 	}
 }
 
-func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	lease, uid, credential, err := d.acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -163,7 +131,7 @@ func (d *LimitDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*
 	return link, nil
 }
 
-func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	lease, uid, credential, err := d.acquire(ctx)
 	if err != nil {
 		// Xray-core ends the whole Mux connection if one of its streams is
@@ -184,7 +152,7 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 		ctx, tracked = newTrackedSession(ctx, lease, true)
 		d.trackLink(link, uid, credential, tracked, tracked.DownlinkClosed)
 	}
-	if flow, ok := link.Reader.(interface{ SetSessionLink(transport.Link) }); ok {
+	if flow, ok := link.Reader.(interface{ SetSessionLink(buf.Link) }); ok {
 		flow.SetSessionLink(*link)
 	}
 	if lease != nil {
@@ -207,7 +175,7 @@ func (d *LimitDispatcher) DispatchLink(ctx context.Context, dest net.Destination
 	return err
 }
 
-func (d *LimitDispatcher) trackLink(link *transport.Link, uid int, credential string, tracked *trackedSession, onClose func()) {
+func (d *LimitDispatcher) trackLink(link *buf.Link, uid int, credential string, tracked *trackedSession, onClose func()) {
 	tracked.bind(link)
 	link.Writer = &closeTrackingWriter{
 		Writer: link.Writer, dispatcher: d, userID: uid, credential: credential,
@@ -234,8 +202,9 @@ var _ routing.OutboundObserver = (*trackedSession)(nil)
 
 func newTrackedSession(ctx context.Context, lease *limiter.DeviceLease, direct bool) (context.Context, *trackedSession) {
 	if session.TimeoutOnlyFromContext(ctx) {
-		// Persistent XUDP sessions survive detach from their original Mux.
-		ctx = context.WithoutCancel(ctx)
+		// Detach from the carrier once. The outbound must still observe the
+		// tracked session's cancellation on revocation or retirement.
+		ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	tracked := &trackedSession{lease: lease, cancel: cancel, direct: direct}
@@ -243,7 +212,7 @@ func newTrackedSession(ctx context.Context, lease *limiter.DeviceLease, direct b
 	return routing.ContextWithSessionLifecycle(ctx, tracked), tracked
 }
 
-func (s *trackedSession) bind(link *transport.Link) {
+func (s *trackedSession) bind(link *buf.Link) {
 	s.mu.Lock()
 	s.reader, s.writer = link.Reader, link.Writer
 	closed := s.closed
@@ -324,7 +293,7 @@ func (d *LimitDispatcher) leaseOwnerActive(w *closeTrackingWriter) bool {
 // any packet is written through the reused session. A link this dispatcher
 // does not track (e.g. from the instance before a hot reload) is reported as
 // not owned, so Xray-core dispatches it anew instead of dropping the Mux.
-func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Link) error {
+func (d *LimitDispatcher) RebindSession(ctx context.Context, link *buf.Link) error {
 	writer, ok := link.Writer.(*closeTrackingWriter)
 	if ok && writer.dispatcher != d {
 		return routing.ErrSessionNotOwned
@@ -365,19 +334,20 @@ func (d *LimitDispatcher) RebindSession(ctx context.Context, link *transport.Lin
 	return nil
 }
 
-func (d *LimitDispatcher) Type() interface{} { return routing.DispatcherType() }
 func (d *LimitDispatcher) Start() error {
-	if s, ok := d.inner.(interface{ Start() error }); ok {
-		return s.Start()
-	}
-	return nil
+	return d.innerDisp.Start()
 }
+
 func (d *LimitDispatcher) Close() error {
 	d.ResetConns()
-	if c, ok := d.inner.(interface{ Close() error }); ok {
-		return c.Close()
+	var err error
+	if d.innerDisp != nil {
+		err = d.innerDisp.Close()
 	}
-	return nil
+	if d.sniRouter != nil {
+		err = errors.Join(err, d.sniRouter.Close())
+	}
+	return err
 }
 
 func (d *LimitDispatcher) UpdateLimits(emailToUID map[string]int, deviceLimits, _ map[string]int) {

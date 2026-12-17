@@ -8,8 +8,6 @@ import (
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/xtls/xray-core/common/protocol"
-	xrayCore "github.com/xtls/xray-core/core"
-	featurebandwidth "github.com/xtls/xray-core/features/bandwidth"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	hysteria "github.com/xtls/xray-core/proxy/hysteria/account"
 )
@@ -99,11 +97,8 @@ func TestRemoveUsersFailureKeepsAuthenticatorAndLimits(t *testing.T) {
 				}
 				um.users[account.Email] = account
 			}
-			inst := new(xrayCore.Instance)
-			bm := featurebandwidth.New()
-			if err := inst.AddFeature(bm); err != nil {
-				t.Fatal(err)
-			}
+			inst := newTestCore(t)
+			bm := inst.Bandwidth()
 			x := New(config.KernelConfig{Type: "xray"})
 			x.instance, x.users = inst, users
 			x.protocol = "vless"
@@ -189,7 +184,7 @@ func TestHysteriaRekeyUpdatesCoreValidator(t *testing.T) {
 	nc := &model.NodeSpec{Protocol: "hysteria"}
 	old := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
 	next := model.UserSpec{ID: 1, UUID: "22222222-2222-4222-8222-222222222222"}
-	um := &hysteriaUserManager{validator: hysteria.NewValidator()}
+	um := &hysteriaUserManager{validator: hysteria.NewValidator(t.Context())}
 	if err := applyUserChanges(um, "hysteria", nc, []model.UserSpec{old}, nil); err != nil {
 		t.Fatal(err)
 	}

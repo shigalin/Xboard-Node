@@ -8,15 +8,14 @@ import (
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/limiter"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 func newTestDispatcher() *LimitDispatcher {
@@ -37,7 +36,7 @@ func (w *signalWriter) Close() error                              { w.once.Do(fu
 func (w *signalWriter) Interrupt()                                { w.Close() }
 
 type testInnerDispatcher struct {
-	link         *transport.Link
+	link         *buf.Link
 	err          error
 	beforeReturn func()
 	observer     routing.SessionLifecycle
@@ -48,7 +47,7 @@ type testInnerDispatcher struct {
 func (d *testInnerDispatcher) Type() interface{} { return nil }
 func (d *testInnerDispatcher) Start() error      { return nil }
 func (d *testInnerDispatcher) Close() error      { return nil }
-func (d *testInnerDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*transport.Link, error) {
+func (d *testInnerDispatcher) Dispatch(ctx context.Context, _ net.Destination) (*buf.Link, error) {
 	d.observer = routing.SessionLifecycleFromContext(ctx)
 	d.ctx = ctx
 	if d.beforeReturn != nil {
@@ -56,7 +55,7 @@ func (d *testInnerDispatcher) Dispatch(ctx context.Context, _ net.Destination) (
 	}
 	return d.link, d.err
 }
-func (d *testInnerDispatcher) DispatchLink(ctx context.Context, _ net.Destination, _ *transport.Link) error {
+func (d *testInnerDispatcher) DispatchLink(ctx context.Context, _ net.Destination, _ *buf.Link) error {
 	if d.onLink != nil {
 		return d.onLink(ctx)
 	}
@@ -75,10 +74,10 @@ func target(udp bool) net.Destination {
 	}
 	return net.TCPDestination(net.ParseAddress("8.8.8.8"), 443)
 }
-func testLink() (*transport.Link, *signalWriter) {
+func testLink() (*buf.Link, *signalWriter) {
 	reader, _ := pipe.New()
 	writer := &signalWriter{closed: make(chan struct{})}
-	return &transport.Link{Reader: reader, Writer: writer}, writer
+	return &buf.Link{Reader: reader, Writer: writer}, writer
 }
 func waitWriter(t *testing.T, writer *signalWriter) {
 	t.Helper()
@@ -183,7 +182,7 @@ func TestDispatchLinkForceCloseCancelsRawProtocolProcessing(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() {
-		done <- ld.DispatchLink(userContext(1, "1.1.1.1"), target(false), &transport.Link{Reader: nopReader{}, Writer: buf.Discard})
+		done <- ld.DispatchLink(userContext(1, "1.1.1.1"), target(false), &buf.Link{Reader: nopReader{}, Writer: buf.Discard})
 	}()
 	select {
 	case <-entered:
@@ -390,18 +389,18 @@ func (errorReader) Recover() error      { return nil }
 
 // Local replacement records uplink even when the panel handshake is pending.
 func TestLinksRecordUplinkWithOrWithoutHandoff(t *testing.T) {
-	read := func(t *testing.T, link *transport.Link) {
+	read := func(t *testing.T, link *buf.Link) {
 		if _, err := link.Reader.ReadMultiBuffer(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for name, test := range map[string]struct {
 		reader buf.Reader
-		send   func(*testing.T, *transport.Link)
+		send   func(*testing.T, *buf.Link)
 	}{
 		"reader":        {dataReader{}, read},
 		"forced errors": {errorReader{}, read},
-		"native": {&nativeTestReader{}, func(_ *testing.T, link *transport.Link) {
+		"native": {&nativeTestReader{}, func(_ *testing.T, link *buf.Link) {
 			native := link.Reader.(routing.UplinkPolicyReceiver)
 			native.SetUplinkPolicy(nil, nil)
 			native.(*activityNativeReader).UplinkPolicyReceiver.(*nativeTestReader).counter.Add(1)
@@ -411,7 +410,7 @@ func TestLinksRecordUplinkWithOrWithoutHandoff(t *testing.T) {
 			d := newTestDispatcher()
 			d.innerDisp = &testInnerDispatcher{}
 			d.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
-			link := &transport.Link{Reader: test.reader, Writer: buf.Discard}
+			link := &buf.Link{Reader: test.reader, Writer: buf.Discard}
 			if err := d.DispatchLink(userContext(1, "192.0.2.1"), net.TCPDestination(net.LocalHostIP, 80), link); err != nil {
 				t.Fatal(err)
 			}

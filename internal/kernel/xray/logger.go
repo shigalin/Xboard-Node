@@ -23,7 +23,7 @@ func finishXrayLoggerConstruction(instance *xrayCore.Instance) {
 	xrayLoggerMu.Lock()
 	defer xrayLoggerMu.Unlock()
 	if instance != nil {
-		if logger, ok := instance.GetFeature((*applog.Instance)(nil)).(*applog.Instance); ok {
+		if logger := instance.Logger; logger != nil {
 			xrayLoggers = append(xrayLoggers, logger)
 		}
 	}
@@ -39,7 +39,7 @@ func restoreXrayLoggerLocked() {
 }
 
 func closeXrayInstance(instance *xrayCore.Instance) {
-	if logger, ok := instance.GetFeature((*applog.Instance)(nil)).(*applog.Instance); ok {
+	if logger := instance.Logger; logger != nil {
 		xrayLoggerMu.Lock()
 		if index := slices.Index(xrayLoggers, logger); index >= 0 {
 			xrayLoggers = slices.Delete(xrayLoggers, index, index+1)

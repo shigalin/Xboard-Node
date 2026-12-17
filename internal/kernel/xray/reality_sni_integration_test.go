@@ -81,7 +81,7 @@ func TestRealitySNIRoutingAuthenticatedTrafficAndLifecycle(t *testing.T) {
 		t.Fatal("could not start REALITY server", err)
 	}
 	first := server.instance
-	firstRouter := first.GetFeature((*realitySNIRouterLease)(nil)).(*realitySNIRouterLease).realitySNIRouter
+	firstRouter := server.limitDispatcher.sniRouter.realitySNIRouter
 	if nc.TLSSettings["dest"] != nil || nc.TLSSettings["server_name"] != "one.example.com,two.example.com" {
 		t.Fatal("panel input was mutated")
 	}
@@ -196,7 +196,7 @@ func TestRealitySNIRoutingAuthenticatedTrafficAndLifecycle(t *testing.T) {
 	if err := server.Reload(&replacement, users, kernel.TLSCert{}); err != nil {
 		t.Fatal("reload failed", err)
 	}
-	secondRouter := server.instance.GetFeature((*realitySNIRouterLease)(nil)).(*realitySNIRouterLease).realitySNIRouter
+	secondRouter := server.limitDispatcher.sniRouter.realitySNIRouter
 	if secondRouter != firstRouter {
 		t.Fatal("unchanged target mapping must reuse its router and probe-cache key")
 	}

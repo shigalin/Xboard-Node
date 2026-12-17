@@ -14,12 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/uuid"
 	xrayCore "github.com/xtls/xray-core/core"
-	featurebandwidth "github.com/xtls/xray-core/features/bandwidth"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
@@ -29,7 +28,6 @@ import (
 	"github.com/xtls/xray-core/proxy/vmess"
 	"golang.org/x/time/rate"
 
-	_ "github.com/xtls/xray-core/main/distro/all"
 	hysteriaAccount "github.com/xtls/xray-core/proxy/hysteria/account"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -146,7 +144,7 @@ func (x *Xray) Protocols() []string {
 // running — if StartNew fails, the old instance is untouched.
 //
 //	Phase 1 – Build:      generate config and start optional SNI router (no lock)
-//	Phase 2 – Create:     xrayCore.New + capture LD (brief global lock)
+//	Phase 2 – Create:     construct instance and dispatcher (brief global lock)
 //	Phase 3 – StartNew:   instance.Start            (no lock, potentially slow)
 //	Phase 4 – Swap:       store new, extract old     (brief kernel lock)
 //	Phase 5 – RecycleOld: close old in background    (non-blocking)
@@ -156,10 +154,8 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 	cfgMap := buildConfig(x.cfg, nodeConfig, users, tls)
 	x.mu.Lock()
 	var previousRouter *realitySNIRouter
-	if x.instance != nil {
-		if lease, ok := x.instance.GetFeature((*realitySNIRouterLease)(nil)).(*realitySNIRouterLease); ok {
-			previousRouter = lease.realitySNIRouter
-		}
+	if ld := x.limitDispatcher; ld != nil && ld.sniRouter != nil {
+		previousRouter = ld.sniRouter.realitySNIRouter
 	}
 	x.mu.Unlock()
 	sniRouter, err := prepareRealitySNIRouting(cfgMap, nodeConfig, x.cfg.RealityTargets, previousRouter)
@@ -182,34 +178,26 @@ func (x *Xray) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ker
 		return err
 	}
 
-	// ── Phase 2: Create instance (global lock for LD capture) ───────────
+	// ── Phase 2: Create instance (serialize process-wide logger registration) ───────────
 	xrayCreationMu.Lock()
-	inst, err := xrayCore.New(pbConfig)
-	ld := globalLimitDispatcher.Load()
-	if err != nil {
-		finishXrayLoggerConstruction(nil)
-	} else {
-		finishXrayLoggerConstruction(inst)
-	}
+	inst, ld, err := newXrayInstance(pbConfig)
+	finishXrayLoggerConstruction(inst)
 	xrayCreationMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("create xray: %w", err)
 	}
-	if sniRouter != nil {
-		if err := inst.AddFeature(sniRouter); err != nil {
-			closeXrayInstance(inst)
-			return fmt.Errorf("attach REALITY SNI router: %w", err)
-		}
-		routerRegistered = true
+	if ld == nil {
+		closeXrayInstance(inst)
+		return fmt.Errorf("create xray: missing dispatcher")
 	}
+	ld.sniRouter = sniRouter
+	routerRegistered = true
 	// Configure admission and speed limits before listeners can accept their
 	// first connection; a connection dispatched earlier would stay unthrottled.
 	x.attachDispatcher(ld)
-	if ld != nil {
-		ld.directTCP = nodeConfig.DirectTCP()
-		ld.listenPort = uint16(nodeConfig.ServerPort)
-		ld.proxyHeaders = inboundUsesProxyHeaders(cfgMap)
-	}
+	ld.directTCP = nodeConfig.DirectTCP()
+	ld.listenPort = uint16(nodeConfig.ServerPort)
+	ld.proxyHeaders = inboundUsesProxyHeaders(cfgMap)
 	x.configureDispatcher(ld, users)
 	x.configureBandwidth(inst, users)
 
@@ -718,13 +706,9 @@ func (x *Xray) getUserManager() (xrayProxy.UserManager, error) {
 		return nil, fmt.Errorf("instance is nil")
 	}
 
-	im := x.instance.GetFeature(inbound.ManagerType())
-	if im == nil {
+	inboundMgr := x.instance.Inbound
+	if inboundMgr == nil {
 		return nil, fmt.Errorf("inbound manager not available")
-	}
-	inboundMgr, ok := im.(inbound.Manager)
-	if !ok {
-		return nil, fmt.Errorf("inbound manager type assertion failed")
 	}
 
 	handler, err := inboundMgr.GetHandler(context.Background(), x.inboundTag)
@@ -732,12 +716,7 @@ func (x *Xray) getUserManager() (xrayProxy.UserManager, error) {
 		return nil, fmt.Errorf("get handler %q: %w", x.inboundTag, err)
 	}
 
-	gi, ok := handler.(xrayProxy.GetInbound)
-	if !ok {
-		return nil, fmt.Errorf("handler does not implement GetInbound")
-	}
-
-	um, ok := gi.GetInbound().(xrayProxy.UserManager)
+	um, ok := handler.Proxy.(xrayProxy.UserManager)
 	if !ok {
 		return nil, fmt.Errorf("protocol %q does not support UserManager", x.protocol)
 	}
@@ -899,15 +878,13 @@ func stopAccepting(inst *xrayCore.Instance) {
 	if inst == nil {
 		return
 	}
-	im, ok := inst.GetFeature(inbound.ManagerType()).(inbound.Manager)
-	if !ok {
+	im := inst.Inbound
+	if im == nil {
 		return
 	}
 	for _, h := range im.ListHandlers(context.Background()) {
-		if s, ok := h.(interface{ StopAccepting() error }); ok {
-			if err := s.StopAccepting(); err != nil {
-				nlog.Core().Warn("xray: old inbound may keep accepting until closed", "tag", h.Tag(), "error", err)
-			}
+		if err := h.StopAccepting(); err != nil {
+			nlog.Core().Warn("xray: old inbound may keep accepting until closed", "tag", h.Tag, "error", err)
 		}
 	}
 }
@@ -987,8 +964,8 @@ func (x *Xray) collectStats(inst *xrayCore.Instance) {
 	if inst == nil {
 		return
 	}
-	mgr, ok := inst.GetFeature(stats.ManagerType()).(stats.Manager)
-	if !ok {
+	mgr := inst.Stats
+	if mgr == nil {
 		return
 	}
 	// Counters can outlive the account that created them. Read the kernel's
@@ -1081,16 +1058,11 @@ func (x *Xray) dropBandwidthLimits(removed, current []model.UserSpec) {
 	}
 }
 
-func bandwidthManager(inst *xrayCore.Instance) featurebandwidth.Manager {
+func bandwidthManager(inst *xrayCore.Instance) *policy.Bandwidth {
 	if inst == nil {
 		return nil
 	}
-	feat := inst.GetFeature(featurebandwidth.ManagerType())
-	if feat == nil {
-		return nil
-	}
-	bm, _ := feat.(featurebandwidth.Manager)
-	return bm
+	return inst.Bandwidth()
 }
 
 // updateDispatcherLimits configures the LimitDispatcher with per-user
@@ -1141,5 +1113,5 @@ func (x *Xray) configureDispatcher(ld *LimitDispatcher, users []model.UserSpec) 
 	ld.UpdateLimits(emailToUID, deviceLimits, nil)
 }
 
-// xrayCreationMu serializes core construction and dispatcher capture.
+// xrayCreationMu serializes core construction and process-wide logger registration.
 var xrayCreationMu sync.Mutex

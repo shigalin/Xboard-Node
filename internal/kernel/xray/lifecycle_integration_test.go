@@ -15,10 +15,10 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
@@ -29,22 +29,20 @@ func liveTestDispatcher(t *testing.T) (*LimitDispatcher, context.Context) {
 		t.Fatal(err)
 	}
 	xrayCreationMu.Lock()
-	inst, err := xrayCore.New(cfg)
+	inst, ld, err := newXrayInstance(cfg)
 	xrayCreationMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { inst.Close() })
-	ld, ok := inst.GetFeature(routing.DispatcherType()).(*LimitDispatcher)
-	if !ok {
+	if ld == nil {
 		t.Fatal("core instance did not use the node admission adapter")
 	}
 	ld.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// XrayKey is exported by core for tests that exercise internal dispatch.
-	ctx := context.WithValue(userContext(1, "1.1.1.1"), xrayCore.XrayKey(1), inst)
+	ctx := xruntime.ContextWithInstance(userContext(1, "1.1.1.1"), inst)
 	return ld, ctx
 }
 
@@ -164,7 +162,7 @@ func TestCoreDispatchLinkForceCloseCancelsRawStreams(t *testing.T) {
 	t.Cleanup(func() { client.Close(); peer.Close() })
 	done := make(chan error, 1)
 	go func() {
-		done <- ld.DispatchLink(ctx, net.DestinationFromAddr(listener.Addr()), &transport.Link{Reader: buf.NewReader(client), Writer: buf.NewWriter(client)})
+		done <- ld.DispatchLink(ctx, net.DestinationFromAddr(listener.Addr()), &buf.Link{Reader: buf.NewReader(client), Writer: buf.NewWriter(client)})
 	}()
 	peer.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if _, err := peer.Write([]byte("request")); err != nil {
@@ -210,7 +208,17 @@ func (d *blockingDialer) Dial(ctx context.Context, _ net.Address, _ net.Destinat
 func (d *blockingDialer) DestIpAddress() net.IP { return nil }
 
 func TestCoreDispatchLinkForceCloseEndsDialingSession(t *testing.T) {
+	t.Run("TCP", func(t *testing.T) { testForceCloseDial(t, false) })
+	t.Run("XUDP", func(t *testing.T) { testForceCloseDial(t, true) })
+}
+
+func testForceCloseDial(t *testing.T, xudp bool) {
 	ld, ctx := liveTestDispatcher(t)
+	dest := net.TCPDestination(net.LocalHostIP, 9)
+	if xudp {
+		ctx = session.ContextWithTimeoutOnly(ctx, true)
+		dest = net.UDPDestination(net.LocalHostIP, 9)
+	}
 	dialer := &blockingDialer{dialing: make(chan struct{})}
 	internet.UseAlternativeSystemDialer(dialer)
 	t.Cleanup(func() { internet.UseAlternativeSystemDialer(defaultSystemDialer) })
@@ -218,7 +226,7 @@ func TestCoreDispatchLinkForceCloseEndsDialingSession(t *testing.T) {
 	t.Cleanup(func() { client.Close(); peer.Close() })
 	done := make(chan error, 1)
 	go func() {
-		done <- ld.DispatchLink(ctx, net.TCPDestination(net.LocalHostIP, net.Port(9)), &transport.Link{Reader: buf.NewReader(client), Writer: buf.NewWriter(client)})
+		done <- ld.DispatchLink(ctx, dest, &buf.Link{Reader: buf.NewReader(client), Writer: buf.NewWriter(client)})
 	}()
 	awaitSignal(t, dialer.dialing, "outbound never started dialing")
 	ld.devices.CloseUser(1)

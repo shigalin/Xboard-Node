@@ -22,11 +22,10 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
 	xrayCore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/vless/multiplex"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 func TestRevokedMuxIdentityCannotDispatch(t *testing.T) {
@@ -57,7 +56,7 @@ func TestMuxWorkerRejectsRevokedOuterIdentity(t *testing.T) {
 			si.User = user
 			ctx = session.ContextWithInbound(ctx, &si)
 			reader, writer := pipe.New()
-			worker := multiplex.NewServerWorker(ctx, ld.DispatchLink, &transport.Link{Reader: reader, Writer: buf.Discard}, ld)
+			worker := multiplex.NewServerWorker(ctx, ld.DispatchLink, &buf.Link{Reader: reader, Writer: buf.Discard}, ld)
 			t.Cleanup(func() { worker.Close(); writer.Close() })
 			listener := testTCPListener(t)
 			listener.(*stdnet.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
@@ -175,7 +174,7 @@ func TestXrayRekeyUpdatesRealAuthenticator(t *testing.T) {
 
 func TestRemoveLastUserRevokesAllScopesBeforeReturning(t *testing.T) {
 	x := New(config.KernelConfig{Type: "xray"})
-	x.instance = new(xrayCore.Instance)
+	x.instance = newTestCore(t)
 	x.users = []model.UserSpec{{ID: 1, UUID: "old"}}
 	x.running.Store(true)
 	for i := 0; i < 2; i++ {
@@ -201,6 +200,117 @@ func TestRemoveLastUserRevokesAllScopesBeforeReturning(t *testing.T) {
 	}
 	if time.Since(start) >= drainTimeout {
 		t.Fatal("user revocation waited for graceful drain")
+	}
+}
+
+// Exercise the real inbound dispatcher. Passing the rebinder directly to a
+// Mux worker would hide a wrapper that drops the optional admission hook.
+func TestXUDPRebindThroughProtocolInbound(t *testing.T) {
+	for _, protocol := range []string{"vless", "vmess"} {
+		t.Run(protocol, func(t *testing.T) {
+			backend, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer backend.Close()
+			probe := testTCPListener(t)
+			port := probe.Addr().(*stdnet.TCPAddr).Port
+			probe.Close()
+
+			user := model.UserSpec{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}
+			node := New(config.KernelConfig{
+				Type: "xray", LogLevel: "none",
+				CustomRoute: []M{{"type": "field", "ip": []string{"127.0.0.1"}, "outboundTag": "echo"}},
+				CustomOutbound: []M{{"tag": "echo", "protocol": "freedom", "settings": M{
+					"firewall": []M{{"action": "allow", "ip": []string{"127.0.0.1"}}},
+				}}},
+			})
+			var checks atomic.Int32
+			node.SetDeviceLimitFunc(func(id string) (int, bool) {
+				if id == user.UUID {
+					checks.Add(1)
+				}
+				return 1, true
+			})
+			spec := &model.NodeSpec{Protocol: protocol, ListenIP: "127.0.0.1", ServerPort: port}
+			if err := node.Start(spec, []model.UserSpec{user}, kernel.TLSCert{}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { node.devices.UpdateUsers(nil); node.Stop() }()
+
+			// Both clients represent the same UDP source, but each opens a new TCP carrier.
+			ctx := session.ContextWithInbound(t.Context(), &session.Inbound{
+				Name: "socks", Source: net.DestinationFromAddr(backend.LocalAddr()),
+			})
+			cfg, err := parseConfig(M{"log": M{"loglevel": "none"}, "outbounds": []M{{
+				"protocol": protocol, "settings": M{
+					"address": "127.0.0.1", "port": port, "id": user.UUID, "encryption": "none",
+					"multiplex": M{"xudpMaxInnerConns": 4},
+				},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(payload string) string {
+				t.Helper()
+				xrayCreationMu.Lock()
+				client, err := xrayCore.New(cfg)
+				finishXrayLoggerConstruction(client)
+				xrayCreationMu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeXrayInstance(client)
+				if err := client.Start(); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				conn, err := xrayCore.DialUDP(ctx, client)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if _, err := conn.WriteTo([]byte(payload), backend.LocalAddr()); err != nil {
+					t.Fatal(err)
+				}
+				deadline, _ := ctx.Deadline()
+				if err := backend.SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+				var b [16]byte
+				n, peer, err := backend.ReadFrom(b[:])
+				if err != nil || string(b[:n]) != payload {
+					t.Fatalf("first packet = %q, %v, want %q", b[:n], err, payload)
+				}
+				if _, err := backend.WriteTo(b[:n], peer); err != nil {
+					t.Fatal(err)
+				}
+				// DialUDP ignores read deadlines. Close wakes a blocked ReadFrom.
+				stop := context.AfterFunc(ctx, func() { conn.Close() })
+				defer stop()
+				n, _, err = conn.ReadFrom(b[:])
+				if err != nil || string(b[:n]) != payload {
+					t.Fatalf("reply = %q, %v, want %q", b[:n], err, payload)
+				}
+				return peer.String()
+			}
+			first := send("one")
+			if next := send("two"); next != first {
+				t.Fatalf("XUDP backend socket changed from %s to %s", first, next)
+			}
+			if got := checks.Load(); got != 2 {
+				t.Fatalf("got %d device checks, want admission and rebind", got)
+			}
+			traffic, _, count, err := node.GetUserTraffic(ctx)
+			if err != nil || count != 1 || traffic[user.ID] != [2]int64{6, 6} {
+				t.Fatalf("after rebind: traffic=%v, sessions=%d, err=%v", traffic, count, err)
+			}
+			node.devices.UpdateUsers(nil)
+			if got := node.limitDispatcher.devices.ActiveCount(); got != 0 {
+				t.Fatalf("%d leases remain after revocation", got)
+			}
+		})
 	}
 }
 
@@ -243,7 +353,7 @@ func TestXUDPCrossUserReusePreservesOwnerSessionAndLease(t *testing.T) {
 		wctx := session.ContextWithInbound(baseCtx, &si)
 		inR, inW := pipe.New()
 		outR, outW := pipe.New()
-		worker := multiplex.NewServerWorker(wctx, ld.DispatchLink, &transport.Link{Reader: inR, Writer: outW}, ld)
+		worker := multiplex.NewServerWorker(wctx, ld.DispatchLink, &buf.Link{Reader: inR, Writer: outW}, ld)
 		t.Cleanup(func() {
 			worker.Close()
 			_ = inW.Close()
@@ -382,7 +492,7 @@ func TestRefusalByTheOtherFamilyEndsNothingOpen(t *testing.T) {
 					si.Local = net.TCPDestination(net.LocalHostIP, 443)
 					reader, writer := pipe.New()
 					downlink, output := pipe.New(pipe.WithoutSizeLimit())
-					worker := multiplex.NewServerWorker(session.ContextWithInbound(base, &si), ld.DispatchLink, &transport.Link{Reader: reader, Writer: output}, ld)
+					worker := multiplex.NewServerWorker(session.ContextWithInbound(base, &si), ld.DispatchLink, &buf.Link{Reader: reader, Writer: output}, ld)
 					t.Cleanup(func() { worker.Close(); writer.Close(); downlink.Interrupt() })
 					return writer
 				}
@@ -495,7 +605,7 @@ func TestMuxStreamRefusedByThePanelLeavesTheOthersOpen(t *testing.T) {
 				start := func() (*multiplex.ServerWorker, *pipe.Writer) {
 					reader, writer := pipe.New()
 					downlink, output := pipe.New(pipe.WithoutSizeLimit())
-					worker := multiplex.NewServerWorker(ctx, ld.DispatchLink, &transport.Link{Reader: reader, Writer: output}, ld)
+					worker := multiplex.NewServerWorker(ctx, ld.DispatchLink, &buf.Link{Reader: reader, Writer: output}, ld)
 					go func() {
 						for {
 							data, err := downlink.ReadMultiBuffer()

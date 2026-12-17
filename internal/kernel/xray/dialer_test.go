@@ -18,7 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	xrayCore "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/transport/internet"
 
@@ -276,14 +276,13 @@ func TestBuildConfig_MultiInstanceDNSIsolation(t *testing.T) {
 			t.Fatalf("LoadJSONConfig: %v\n%s", err, raw)
 		}
 		xrayCreationMu.Lock()
-		inst, err := xrayCore.New(pb)
+		inst, ld, err := newXrayInstance(pb)
 		xrayCreationMu.Unlock()
 		if err != nil {
 			t.Fatalf("xrayCore.New: %v", err)
 		}
 		t.Cleanup(func() { _ = inst.Close() })
-		ld, ok := inst.GetFeature(routing.DispatcherType()).(*LimitDispatcher)
-		if !ok {
+		if ld == nil {
 			t.Fatal("instance missing LimitDispatcher")
 		}
 		ld.UpdateLimits(map[string]int{userEmail(1): 1}, map[string]int{userEmail(1): 1}, nil)
@@ -311,7 +310,7 @@ func TestBuildConfig_MultiInstanceDNSIsolation(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithTimeout(context.WithValue(userContext(1, "1.1.1.1"), xrayCore.XrayKey(1), instA), 2*time.Second)
+	ctx, cancel := context.WithTimeout(xruntime.ContextWithInstance(userContext(1, "1.1.1.1"), instA), 2*time.Second)
 	defer cancel()
 
 	link, err := ldA.Dispatch(ctx, xnet.TCPDestination(xnet.DomainAddress("iso.example"), xnet.Port(port)))

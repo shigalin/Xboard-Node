@@ -24,18 +24,13 @@ func (s *lifecycleLogSink) Handle(message xlog.Message) {
 
 func TestXrayRestoresRunningLoggerAfterStop(t *testing.T) {
 	var sinks []*lifecycleLogSink
-	if err := applog.RegisterHandlerCreator(applog.LogType_Console, func(applog.LogType, applog.HandlerCreatorOptions) (xlog.Handler, error) {
+	original := applog.HandlerCreators[applog.LogType_Console]
+	t.Cleanup(func() { applog.HandlerCreators[applog.LogType_Console] = original })
+	applog.HandlerCreators[applog.LogType_Console] = func(applog.LogType, applog.HandlerCreatorOptions) (xlog.Handler, error) {
 		sink := new(lifecycleLogSink)
 		sinks = append(sinks, sink)
 		return sink, nil
-	}); err != nil {
-		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = applog.RegisterHandlerCreator(applog.LogType_Console, func(applog.LogType, applog.HandlerCreatorOptions) (xlog.Handler, error) {
-			return xlog.NewLogger(xlog.CreateStdoutLogWriter()), nil
-		})
-	})
 
 	start := func() (*Xray, *lifecycleLogSink) {
 		t.Helper()

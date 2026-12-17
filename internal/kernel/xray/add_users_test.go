@@ -11,8 +11,6 @@ import (
 	"github.com/cedar2025/xboard-node/internal/limiter"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/xtls/xray-core/common/protocol"
-	xrayCore "github.com/xtls/xray-core/core"
-	featurebandwidth "github.com/xtls/xray-core/features/bandwidth"
 	xrayProxy "github.com/xtls/xray-core/proxy"
 )
 
@@ -60,11 +58,8 @@ func TestAddUsersFailureRollsBackAndKeepsAdmission(t *testing.T) {
 				um.failure = errors.New("injected add failure")
 			}
 
-			inst := new(xrayCore.Instance)
-			bm := featurebandwidth.New()
-			if err := inst.AddFeature(bm); err != nil {
-				t.Fatal(err)
-			}
+			inst := newTestCore(t)
+			bm := inst.Bandwidth()
 			x := New(config.KernelConfig{Type: "xray"})
 			x.instance, x.users = inst, []model.UserSpec{old}
 			x.nodeConfig = &model.NodeSpec{Protocol: "vless"}

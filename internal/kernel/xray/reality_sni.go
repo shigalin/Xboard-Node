@@ -51,9 +51,6 @@ type realitySNIRouterLease struct {
 	err  error
 }
 
-func (*realitySNIRouterLease) Type() interface{} { return (*realitySNIRouterLease)(nil) }
-func (*realitySNIRouterLease) Start() error      { return nil }
-
 func (r *realitySNIRouter) acquire(targets map[string]string, fallback string) *realitySNIRouterLease {
 	if r == nil {
 		return nil
