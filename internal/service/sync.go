@@ -114,6 +114,14 @@ func (s *Service) applySync(ctx context.Context, users []model.UserSpec, regrant
 		// Hot update only: a kernel that needs a rebuild for this gets one
 		// below, after converge has settled which listener to build.
 		s.syncKernelUsers(ctx, target, false)
+		// If a hot update could not remove interrupted identities (e.g. a
+		// non-hot inbound before a route reload or rebuild), end their
+		// pre-interruption leases immediately so they cannot survive.
+		if len(regranted) > 0 && s.kernelStale && s.devices != nil {
+			for uid := range regranted {
+				s.devices.CloseUser(uid)
+			}
+		}
 	}
 	s.converge(ctx, spec, recover || changed, changed)
 	if !s.kernel.IsRunning() {

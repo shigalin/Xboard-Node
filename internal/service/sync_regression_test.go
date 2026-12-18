@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cedar2025/xboard-node/internal/controlplane"
 	"github.com/cedar2025/xboard-node/internal/kernel"
@@ -84,5 +85,41 @@ func TestSyncQueuedRevocationOfAllUsersDoesNotFailOrPoisonBackoff(t *testing.T) 
 	sBad.applyConfigUpdate(context.Background(), badSpec)
 	if sBad.lastConfigHash != origHash || !kBad.IsRunning() {
 		t.Fatal("invalid candidate was committed or stopped running listener despite CheckConfig error")
+	}
+}
+
+func TestSyncRegrantTerminatesSessionsAcrossRouteReload(t *testing.T) {
+	k := newStagedKernel()
+	s := servingNode(t, k, nil, userA, userB)
+	nonHot(k, s)
+
+	// Simulate an active session lease owned by userB before the revocation+regrant batch.
+	s.devices.UpdateUsers([]model.UserSpec{userA, userB})
+	lease, err := s.devices.Acquire(userB.ID, userB.UUID, "198.51.100.2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kicked := make(chan struct{})
+	if !lease.Bind(func() { close(kicked) }) {
+		t.Fatal("could not bind the pre-interruption session")
+	}
+
+	// Same coalesced batch delivers a route-only config change + remove userB + add userB.
+	spec2 := &model.NodeSpec{Protocol: s.lastConfig.Protocol, ServerPort: s.lastConfig.ServerPort, Routes: []model.RouteRule{{ID: 9, Action: "block", Match: []string{"example.org"}}}}
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncConfig, Config: spec2})
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUserDelta, DeltaAction: "remove", DeltaUsers: []model.UserSpec{userB}})
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUserDelta, DeltaAction: "add", DeltaUsers: []model.UserSpec{userB}})
+
+	s.drainMailbox(context.Background())
+
+	// DeviceManager releases the lease synchronously but closes transports
+	// off the service loop.
+	if s.devices.ActiveCount() != 0 {
+		t.Fatal("pre-interruption lease survived the route reload")
+	}
+	select {
+	case <-kicked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the pre-interruption session to close")
 	}
 }
