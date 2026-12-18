@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -143,14 +145,12 @@ func testListenerChangeAccounting(t *testing.T, change func(*model.NodeSpec, int
 	}
 	s.drainMailbox(ctx)
 
-	// The revoked user's connection and device slot are released at once.
+	// The device slot is released before the asynchronous connection close.
 	waitFor("the revoked user's slot to be released", func() bool {
 		alive, conns := devices()
 		return conns == 1 && len(alive[2]) == 0
 	})
-	if echo(oldB, 1) == nil {
-		t.Fatal("revoked user's tunnel still carries data")
-	}
+	requireRevokedTunnelClosed(t, oldB)
 
 	// A keeps using the old tunnel and opens one on the serving listener:
 	// two connections, one device.
@@ -189,6 +189,20 @@ func testListenerChangeAccounting(t *testing.T, change func(*model.NodeSpec, int
 		if got[uid] != [2]int64{n, n} {
 			t.Fatalf("user %d reported %v, sent %d each way (all users: %v)", uid, got[uid], n, got)
 		}
+	}
+}
+
+// A write racing the asynchronous close can count as an extra upload even
+// when the reply never arrives. Wait for the peer to close without sending.
+func requireRevokedTunnelClosed(t *testing.T, c net.Conn) {
+	t.Helper()
+	if err := c.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	n, err := c.Read(buf[:])
+	if n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+		t.Fatalf("waiting for revoked tunnel to close: read %d bytes, err=%v", n, err)
 	}
 }
 
@@ -424,9 +438,7 @@ func testKernelSwitchAccounting(t *testing.T, from, to string, samePort bool) {
 		alive, _ := s.devices.Snapshot()
 		return len(alive[2]) == 0
 	})
-	if echo(oldB, 1) == nil {
-		t.Fatal("revoked user's tunnel still carries data")
-	}
+	requireRevokedTunnelClosed(t, oldB)
 	if c, err := dial(to, newPort, uuidB); err == nil {
 		err = echo(c, 1)
 		c.Close()
