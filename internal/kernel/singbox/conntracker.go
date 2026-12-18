@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,16 +72,30 @@ func (t *ConnTracker) UpdateGlobalDevices(users map[int][]string) {
 }
 func (t *ConnTracker) ClearGlobalDevices() { t.devices.ClearGlobalDevices() }
 
-func (t *ConnTracker) admit(ctx context.Context, inbound, uuid, ip string) (*userStats, *limiter.DeviceLease, bool) {
+func (t *ConnTracker) admit(ctx context.Context, inbound, inboundType, user, ip string) (*userStats, *limiter.DeviceLease, string, bool) {
+	uuid := user
+	var grant *httpGrant
+	if inboundType == C.TypeNaive {
+		// A numeric username identifies an account, not the credential that
+		// authenticated this request. Never look it up in a later snapshot.
+		grant, _ = ctx.Value(httpAuthKey{}).(*httpGrant)
+		if grant == nil || user != strconv.Itoa(grant.id) || ctx.Err() != nil {
+			return nil, nil, "", false
+		}
+		uuid = grant.uuid
+	}
 	t.usersMu.RLock()
 	uid, known := t.uuidMap[uuid]
+	if grant != nil && grant.id != uid {
+		known = false
+	}
 	us := t.users[uid]
 	t.usersMu.RUnlock()
 	if !known {
 		// Only unauthenticated inbounds are untracked. The Snell inbound behind
 		// ShadowTLS is not one of them: a connection without a user reached it
 		// around ShadowTLS, with the PSK every subscriber knows.
-		return nil, nil, uuid == "" && inbound != snellDetourTag
+		return nil, nil, "", user == "" && inbound != snellDetourTag
 	}
 	limit := 0
 	if fn := t.deviceLimitFunc.Load(); fn != nil && *fn != nil {
@@ -89,9 +104,9 @@ func (t *ConnTracker) admit(ctx context.Context, inbound, uuid, ip string) (*use
 	lease, err := t.devices.AcquireContext(ctx, uid, uuid, ip, limit)
 	if err != nil {
 		nlog.Core().Debug("singbox: device admission rejected", "userID", uid)
-		return us, nil, false
+		return us, nil, uuid, false
 	}
-	return us, lease, true
+	return us, lease, uuid, true
 }
 
 // tcpListener describes the inbound that clients connect to.
@@ -144,14 +159,14 @@ func (t *ConnTracker) source(metadata adapter.InboundContext, packet N.PacketCon
 }
 
 func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	us, lease, ok := t.admit(ctx, metadata.Inbound, metadata.User, metadata.Source.Addr.String())
+	us, lease, uuid, ok := t.admit(ctx, metadata.Inbound, metadata.InboundType, metadata.User, metadata.Source.Addr.String())
 	if !ok {
 		conn.Close()
 		return conn
 	}
 	var lim *rate.Limiter
 	if fn := t.speedLimitFunc.Load(); fn != nil && *fn != nil {
-		lim = (*fn)(metadata.User)
+		lim = (*fn)(uuid)
 	}
 	connCtx := ctx
 	var cancel context.CancelFunc
@@ -162,7 +177,7 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 		connCtx, cancel = context.WithCancel(connCtx)
 	}
 	tc := &trackedConn{Conn: conn, us: us, lease: lease, limiter: lim, ctx: connCtx, cancel: cancel}
-	if metadata.InboundType == C.TypeHTTP {
+	if metadata.InboundType == C.TypeHTTP || metadata.InboundType == C.TypeNaive {
 		if stream, ok := common.Cast[*httpStream](conn); ok {
 			tc.http = stream.req
 		}
@@ -185,14 +200,14 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 }
 
 func (t *ConnTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	us, lease, ok := t.admit(ctx, metadata.Inbound, metadata.User, metadata.Source.Addr.String())
+	us, lease, uuid, ok := t.admit(ctx, metadata.Inbound, metadata.InboundType, metadata.User, metadata.Source.Addr.String())
 	if !ok {
 		conn.Close()
 		return conn
 	}
 	var lim *rate.Limiter
 	if fn := t.speedLimitFunc.Load(); fn != nil && *fn != nil {
-		lim = (*fn)(metadata.User)
+		lim = (*fn)(uuid)
 	}
 	connCtx := ctx
 	var cancel context.CancelFunc

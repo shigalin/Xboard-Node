@@ -10,9 +10,11 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/uot"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	boxHTTP "github.com/sagernet/sing-box/protocol/http"
+	"github.com/sagernet/sing-box/protocol/naive"
 	"github.com/sagernet/sing-box/transport/v2raygrpclite"
 	"github.com/sagernet/sing-box/transport/v2rayhttp"
 	"github.com/sagernet/sing/common"
@@ -22,25 +24,36 @@ import (
 
 // Each listener owns its authentication state. Closing the listener alone
 // leaves HTTP/1 keep-alive requests and new HTTP/2 streams on old sockets.
-type httpInbound struct {
-	*boxHTTP.Inbound
+type userInbound struct {
+	adapter.UpdatableInbound[auth.User]
 	routes *httpRouter
 }
 
-func (sessions *httpSessions) newHTTPInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.HTTPInboundOptions) (adapter.Inbound, error) {
+// Only HTTP supports TCP injection. Naive owns its HTTP/2 and HTTP/3 servers.
+type httpInbound struct {
+	*userInbound
+	adapter.ConnectionHandler
+}
+
+func (sessions *httpSessions) newRouter(router adapter.Router) *httpRouter {
 	sessions.mu.Lock()
 	if sessions.grants == nil {
 		sessions.grants = make(map[string]*httpGrant)
 	}
 	sessions.mu.Unlock()
-	r := &httpRouter{Router: router, httpSessions: sessions, next: router}
+	return &httpRouter{Router: router, httpSessions: sessions, next: router}
+}
+
+func (sessions *httpSessions) newHTTPInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.HTTPInboundOptions) (adapter.Inbound, error) {
+	r := sessions.newRouter(router)
 	users := opts.Users
 	opts.Users = nil
 	in, err := boxHTTP.NewInbound(ctx, r, logger, tag, opts)
 	if err != nil {
 		return nil, err
 	}
-	h := &httpInbound{Inbound: in.(*boxHTTP.Inbound), routes: r}
+	raw := in.(*boxHTTP.Inbound)
+	h := &httpInbound{userInbound: &userInbound{UpdatableInbound: raw, routes: r}, ConnectionHandler: raw}
 	// sing-box protocol/http/user.go: an empty update requires authentication
 	// and rejects every credential, unlike constructing with no users.
 	if err := h.UpdateUsers(users); err != nil {
@@ -49,29 +62,50 @@ func (sessions *httpSessions) newHTTPInbound(ctx context.Context, router adapter
 	return h, nil
 }
 
-func (h *httpInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
-	err := h.Inbound.Start(stage, scope)
+func (sessions *httpSessions) newNaiveInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.NaiveInboundOptions) (adapter.Inbound, error) {
+	r := sessions.newRouter(router)
+	in, err := naive.NewInbound(ctx, r, logger, tag, opts)
+	if err != nil {
+		return nil, err
+	}
+	h := &userInbound{UpdatableInbound: in.(*naive.Inbound), routes: r}
+	r.allowed = h.identities(opts.Users)
+	return h, nil
+}
+
+func (h *userInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	err := h.UpdatableInbound.Start(stage, scope)
 	if stage == adapter.StartStateStart {
 		scope.Add(h.retire)
 	}
 	return err
 }
 
-func (h *httpInbound) UpdateUsers(users []auth.User) error {
-	allowed := make(map[string]struct{}, len(users))
+func (h *userInbound) identities(users []auth.User) map[string]string {
+	allowed := make(map[string]string, len(users))
 	for _, user := range users {
-		allowed[user.Username] = struct{}{}
+		// buildNaive uses the decimal ID as the username and UUID as the
+		// password. Keep the routing username unchanged in both protocols.
+		if h.Type() == C.TypeNaive {
+			allowed[user.Username] = user.Password
+		} else {
+			allowed[user.Username] = user.Username
+		}
 	}
-	return h.publish(users, allowed)
+	return allowed
 }
 
-func (h *httpInbound) retire() error {
+func (h *userInbound) UpdateUsers(users []auth.User) error {
+	return h.publish(users, h.identities(users))
+}
+
+func (h *userInbound) retire() error {
 	return h.publish(nil, nil)
 }
 
 // A nil map retires the listener permanently. An empty map still accepts
 // later user updates. Never wait for network I/O while holding the gate.
-func (h *httpInbound) publish(users []auth.User, allowed map[string]struct{}) error {
+func (h *userInbound) publish(users []auth.User, allowed map[string]string) error {
 	r := h.routes
 	r.mu.Lock()
 	if r.retired {
@@ -81,7 +115,7 @@ func (h *httpInbound) publish(users []auth.User, allowed map[string]struct{}) er
 		}
 		return net.ErrClosed
 	}
-	if err := h.Inbound.UpdateUsers(users); err != nil {
+	if err := h.UpdatableInbound.UpdateUsers(users); err != nil {
 		r.mu.Unlock()
 		return err
 	}
@@ -106,14 +140,37 @@ func (h *httpInbound) publish(users []auth.User, allowed map[string]struct{}) er
 // All generations of one node share the committed identity snapshot.
 // Each listener also has its own gate, including while staging a reload.
 type httpSessions struct {
-	mu     sync.Mutex
-	grants map[string]*httpGrant
-	live   map[*httpRequest]struct{}
+	mu      sync.Mutex
+	grants  map[string]*httpGrant
+	pending map[string]int
+	ready   chan struct{}
+	live    map[*httpRequest]struct{}
 }
 
 // Pointer identity distinguishes uninterrupted authorization from a later
 // grant of the same UUID, even if the numeric user ID is reused too.
-type httpGrant struct{ id int }
+type httpGrant struct {
+	id   int
+	uuid string
+}
+
+// A listener may accept connections before Start or Reload commits. Only
+// new identities wait for the tracker, device manager and routes to agree.
+// SingBox.mu serializes updates. Both success and rollback wake the waiters.
+func (s *httpSessions) prepare(users map[string]int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grants == nil {
+		return
+	}
+	for uuid, id := range users {
+		if grant := s.grants[uuid]; grant == nil || grant.id != id {
+			s.pending = users
+			s.ready = make(chan struct{})
+			return
+		}
+	}
+}
 
 func (s *httpSessions) commit(users map[string]int) {
 	s.mu.Lock()
@@ -128,8 +185,12 @@ func (s *httpSessions) commit(users map[string]int) {
 	}
 	for user, id := range users {
 		if grant := s.grants[user]; grant == nil || grant.id != id {
-			s.grants[user] = &httpGrant{id}
+			s.grants[user] = &httpGrant{id: id, uuid: user}
 		}
+	}
+	if s.ready != nil {
+		close(s.ready)
+		s.ready, s.pending = nil, nil
 	}
 	var revoked []*httpRequest
 	for req := range s.live {
@@ -149,10 +210,10 @@ type httpRouter struct {
 	*httpSessions
 	next    adapter.ConnectionRouterEx
 	retired bool
-	allowed map[string]struct{}
+	allowed map[string]string
 }
 
-// sing-box protocol/http.NewInbound calls this hook so we register the
+// HTTP and Naive call this hook so we register the
 // request before common/uot reads its header.
 func (r *httpRouter) HTTPConnectionRouter(logger log.ContextLogger) adapter.ConnectionRouterEx {
 	r.next = uot.NewRouter(r.Router, logger)
@@ -165,9 +226,25 @@ type httpAuthKey struct{}
 // Remember the grant across that write and any later asynchronous dispatch.
 func (r *httpRouter) HTTPUserContext(ctx context.Context, user string) context.Context {
 	r.mu.Lock()
-	grant := r.grants[user]
-	r.mu.Unlock()
-	return context.WithValue(ctx, httpAuthKey{}, grant)
+	defer r.mu.Unlock()
+	for {
+		uuid := r.allowed[user]
+		grant := r.grants[uuid]
+		id, pending := r.pending[uuid]
+		if !pending || grant != nil && grant.id == id {
+			return context.WithValue(ctx, httpAuthKey{}, grant)
+		}
+		ready := r.ready
+		r.mu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		}
+		r.mu.Lock()
+		if ctx.Err() != nil {
+			return ctx
+		}
+	}
 }
 
 type httpRequest struct {
@@ -304,15 +381,16 @@ func (r *httpRouter) SnapshotRouteRules() func() bool {
 func (r *httpRouter) begin(ctx context.Context, user string, client io.Closer) *httpRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	grant := r.grants[user]
-	if _, ok := r.allowed[user]; !ok || grant == nil || user == "" || ctx.Err() != nil {
+	uuid := r.allowed[user]
+	grant := r.grants[uuid]
+	if uuid == "" || grant == nil || user == "" || ctx.Err() != nil {
 		return nil
 	}
 	if stamp, ok := ctx.Value(httpAuthKey{}).(*httpGrant); ok && stamp != grant {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	req := &httpRequest{user: user, grant: grant, cancel: cancel, ctx: ctx, router: r, client: client}
+	req := &httpRequest{user: uuid, grant: grant, cancel: cancel, ctx: ctx, router: r, client: client}
 	if r.live == nil {
 		r.live = make(map[*httpRequest]struct{})
 	}

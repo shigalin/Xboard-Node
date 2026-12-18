@@ -190,13 +190,22 @@ func TestOnlySessionsOverTCPAreTiedToATCPConnection(t *testing.T) {
 			metadata := testInboundContext("user-1", "192.0.2.1")
 			metadata.InboundType = inboundType
 			metadata.Source.Port = 5000
+			ctx := t.Context()
+			if inboundType == "naive" {
+				// Naive routes by numeric username with the grant from CONNECT.
+				metadata.User = "1"
+				ctx = context.WithValue(ctx, httpAuthKey{}, &httpGrant{id: 1, uuid: "user-1"})
+			}
 			closed := make(chan struct{})
 			if packet {
-				tracker.RoutedPacketConnection(context.Background(), &devicePacketConn{closed: closed}, metadata, nil, nil)
+				tracker.RoutedPacketConnection(ctx, &devicePacketConn{closed: closed}, metadata, nil, nil)
 			} else {
 				raw, peer := net.Pipe()
 				go func() { io.Copy(io.Discard, peer); close(closed) }()
-				tracker.RoutedConnection(context.Background(), raw, metadata, nil, nil)
+				tracker.RoutedConnection(ctx, raw, metadata, nil, nil)
+			}
+			if tracker.ActiveCount() != 1 {
+				t.Fatalf("%s, packet=%v: session was not admitted", inbound, packet)
 			}
 			source := limiter.TCPSource{Port: 443, Client: metadata.Source.AddrPort()}
 			_, _, live, _ := tracker.devices.ObserveUser(1, limiter.TCPPeers{source: {}})

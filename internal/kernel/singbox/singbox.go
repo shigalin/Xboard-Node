@@ -181,11 +181,13 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	if router := service.FromContext[adapter.Router](ctx); router != nil {
 		router.AppendTracker(tracker)
 	}
+	s.http.prepare(identities)
 
 	if err := instance.Start(); err != nil {
 		instance.Close()
 		cancel()
 		tracker.closeAll()
+		s.http.commit(buildUserMap(s.users))
 		return fmt.Errorf("start sing-box: %w", err)
 	}
 
@@ -716,7 +718,7 @@ func (s *SingBox) retireBoxLocked(oldBox *box.Box, oldCancel context.CancelFunc,
 	// Do not leave a window for requests on the old HTTP listener while
 	// its asynchronous drain is waiting to run.
 	for _, in := range oldBox.Inbound().Inbounds() {
-		if h, ok := in.(*httpInbound); ok {
+		if h, ok := in.(interface{ retire() error }); ok {
 			_ = h.retire()
 		}
 	}
@@ -824,14 +826,18 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 		mode = recreateInbound
 	}
 	unchanged := unchangedInbounds(cfgMap, prevMap)
+	s.http.prepare(buildUserMap(users))
 	if err := s.applyInboundsLocked(opts.Inbounds, prevOpts.Inbounds, mode, unchanged); err != nil {
+		s.http.commit(buildUserMap(s.users))
 		return err
 	}
 	if keys.route != s.routeKey {
 		router := service.FromContext[adapter.Router](s.ctx)
 		// UpdateRules swaps all rules or none.
 		if err := router.UpdateRules(opts.Route.Rules, opts.Route.RuleSet); err != nil {
-			if restoreErr := s.applyInboundsLocked(prevOpts.Inbounds, opts.Inbounds, mode, unchanged); restoreErr != nil {
+			restoreErr := s.applyInboundsLocked(prevOpts.Inbounds, opts.Inbounds, mode, unchanged)
+			s.http.commit(buildUserMap(s.users))
+			if restoreErr != nil {
 				s.releaseListenersLocked()
 				return fmt.Errorf("update route rules: %w; restore previous inbounds: %w", err, restoreErr)
 			}
@@ -1016,7 +1022,9 @@ func (s *SingBox) updateUsersLocked(users []model.UserSpec) (added, removed int,
 	added, removed = len(toAdd), len(toRemove)
 
 	if added != 0 || removed != 0 {
+		s.http.prepare(buildUserMap(users))
 		if err = s.reloadInboundsLocked(users); err != nil {
+			s.http.commit(buildUserMap(s.users))
 			return 0, 0, err
 		}
 	}
@@ -1038,8 +1046,8 @@ func (s *SingBox) refreshUsersLocked(users []model.UserSpec) {
 // Device revocation is asynchronous. HTTP must also stop forwarding on
 // older listeners and draining boxes before the user update returns.
 func (s *SingBox) commitUsersLocked(users []model.UserSpec, identities map[string]int) {
-	s.http.commit(identities)
 	s.devices.UpdateUsers(users)
+	s.http.commit(identities)
 	s.users = users
 }
 

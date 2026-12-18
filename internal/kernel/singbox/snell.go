@@ -29,6 +29,7 @@ func (sessions *httpSessions) boxContext(ctx context.Context) context.Context {
 	registry := include.InboundRegistry()
 	inbound.Register(registry, C.TypeSnell, newSnellInbound)
 	inbound.Register(registry, C.TypeHTTP, sessions.newHTTPInbound)
+	inbound.Register(registry, C.TypeNaive, sessions.newNaiveInbound)
 	return box.Context(ctx, nodeInboundRegistry{registry}, include.OutboundRegistry(), include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
