@@ -94,13 +94,23 @@ func (s *Service) applyNodeConfig(ctx context.Context, spec *model.NodeSpec) err
 		if err := s.switchKernel(ctx, next, kcfg.Type, spec, tls, customConfig); err != nil {
 			return err
 		}
-	} else if len(s.lastUsers) == 0 {
+	} else if len(s.withoutQueuedRevocations(s.lastUsers)) == 0 {
+		if len(s.lastUsers) > 0 && !unchanged {
+			setKernelCustomConfig(s.kernel, customConfig)
+			if err := checkCandidate(s.kernel, s.kernelType, spec, s.lastUsers, tls); err != nil {
+				setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
+				return err
+			}
+		}
 		if s.kernel.IsRunning() {
 			s.stopAndCollect(ctx, s.kernel)
 		}
+		if !unchanged {
+			s.appliedState.CustomConfig = customConfig
+		}
 	} else if s.kernel.IsRunning() {
 		if !unchanged {
-			if err := s.reloadRunningKernel(spec, tls, customConfig, &s.rebuildRetry); err != nil {
+			if err := s.reloadRunningKernel(ctx, spec, tls, customConfig, &s.rebuildRetry); err != nil {
 				if errors.Is(err, errKernelSwitchDeferred) {
 					return errKernelSwitchDeferred
 				}
@@ -110,8 +120,16 @@ func (s *Service) applyNodeConfig(ctx context.Context, spec *model.NodeSpec) err
 	} else {
 		setKernelCustomConfig(s.kernel, customConfig)
 		if err := s.startOn(s.kernel, spec, s.lastUsers, tls); err != nil {
-			setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
-			return fmt.Errorf("start kernel: %w", err)
+			if errors.Is(err, errNoActiveUsers) {
+				if err := checkCandidate(s.kernel, s.kernelType, spec, s.lastUsers, tls); err != nil {
+					setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
+					return err
+				}
+				s.appliedState.CustomConfig = customConfig
+			} else {
+				setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
+				return fmt.Errorf("start kernel: %w", err)
+			}
 		}
 	}
 
@@ -145,7 +163,7 @@ func (s *Service) applyNodeConfig(ctx context.Context, spec *model.NodeSpec) err
 	return nil
 }
 
-func (s *Service) reloadRunningKernel(spec *model.NodeSpec, tls kernel.TLSCert, customConfig map[string]any, retry *rebuildBackoff) error {
+func (s *Service) reloadRunningKernel(ctx context.Context, spec *model.NodeSpec, tls kernel.TLSCert, customConfig map[string]any, retry *rebuildBackoff) error {
 	if retry.deferred(rebuildKey(spec, customConfig)) {
 		return errKernelSwitchDeferred
 	}
@@ -155,11 +173,11 @@ func (s *Service) reloadRunningKernel(spec *model.NodeSpec, tls kernel.TLSCert, 
 		sameCustomConfig(customConfig, s.appliedState.CustomConfig) {
 		if err := s.reloadOn(spec, tls); err == nil {
 			return nil
-		} else {
+		} else if !errors.Is(err, errNoActiveUsers) {
 			nlog.Core().Info("hot reload not possible, rebuilding kernel", "reason", err)
 		}
 	}
-	return s.rebuildKernel(spec, s.lastUsers, s.lastUsers, tls, customConfig, retry)
+	return s.rebuildKernel(ctx, spec, s.lastUsers, s.lastUsers, tls, customConfig, retry)
 }
 
 func sameKernelConfig(a, b *model.NodeSpec) bool {
@@ -172,6 +190,20 @@ func sameKernelConfig(a, b *model.NodeSpec) bool {
 	return computeConfigHash(&left) == computeConfigHash(&right)
 }
 
+// CheckConfig may require a nonempty user list even when all current
+// credentials are queued for removal. This input is only for preflight.
+// startOn and reloadOn always filter again before opening a listener.
+func checkCandidate(k kernel.Kernel, kind string, spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
+	if checker, ok := k.(interface {
+		CheckConfig(*model.NodeSpec, []model.UserSpec, kernel.TLSCert) error
+	}); ok && len(users) != 0 {
+		if err := checker.CheckConfig(spec, users, tls); err != nil {
+			return fmt.Errorf("check %s configuration: %w", kind, err)
+		}
+	}
+	return nil
+}
+
 func (s *Service) switchKernel(ctx context.Context, next kernel.Kernel, kind string, spec *model.NodeSpec, tls kernel.TLSCert, customConfig map[string]any) error {
 	old := s.kernel
 	previous := s.appliedState.Config
@@ -182,40 +214,47 @@ func (s *Service) switchKernel(ctx context.Context, next kernel.Kernel, kind str
 	}
 	next.SetSpeedLimitFunc(s.speedTracker.GetLimiter)
 	next.SetDeviceLimitFunc(s.limiter.GetDeviceLimitByUUID)
-	if len(s.lastUsers) != 0 {
-		if handoff {
-			if checker, ok := next.(interface {
-				CheckConfig(*model.NodeSpec, []model.UserSpec, kernel.TLSCert) error
-			}); ok {
-				if err := checker.CheckConfig(spec, s.lastUsers, tls); err != nil {
-					return fmt.Errorf("check %s configuration: %w", kind, err)
-				}
-			}
-			s.stopAndCollect(ctx, old)
+	if handoff {
+		checkUsers := s.withoutQueuedRevocations(s.lastUsers)
+		if len(checkUsers) == 0 {
+			checkUsers = s.lastUsers
 		}
-		if err := s.startOn(next, spec, s.lastUsers, tls); err != nil {
-			next.Stop()
-			if previous != nil && !old.IsRunning() {
-				if restoreErr := s.startOn(old, previous, s.lastUsers, s.appliedState.TLS); restoreErr != nil {
-					return fmt.Errorf("start %s: %w; restore %s: %w", kind, err, s.kernelType, restoreErr)
-				}
-			}
-			if handoff {
-				// Each attempt interrupts the restored listener, so back off.
-				if retryKey != s.kernelRetryHash {
-					s.kernelRetryFailures = 0
-				}
-				delay := kernelSwitchRetryDelays[min(s.kernelRetryFailures, len(kernelSwitchRetryDelays)-1)]
-				s.kernelRetryFailures++
-				s.kernelRetryHash = retryKey
-				s.kernelRetryAt = time.Now().Add(delay)
-				nlog.Core().Warn("kernel switch failed; previous kernel restored",
-					"to", kind, "failures", s.kernelRetryFailures, "retry_after", delay)
-			}
-			return fmt.Errorf("start %s: %w", kind, err)
+		if err := checkCandidate(next, kind, spec, checkUsers, tls); err != nil {
+			return err
 		}
+		s.stopAndCollect(ctx, old)
 	}
-	if !handoff || len(s.lastUsers) == 0 {
+	err := s.startOn(next, spec, s.lastUsers, tls)
+	if errors.Is(err, errNoActiveUsers) {
+		// With different ports Start normally validates the candidate while
+		// the old listener is still serving. No Start means we must check it.
+		if !handoff {
+			if err := checkCandidate(next, kind, spec, s.lastUsers, tls); err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		next.Stop()
+		if previous != nil && !old.IsRunning() {
+			if restoreErr := s.startOn(old, previous, s.lastUsers, s.appliedState.TLS); restoreErr != nil && !errors.Is(restoreErr, errNoActiveUsers) {
+				return fmt.Errorf("start %s: %w; restore %s: %w", kind, err, s.kernelType, restoreErr)
+			}
+		}
+		if handoff {
+			// Each attempt interrupts the restored listener, so back off.
+			if retryKey != s.kernelRetryHash {
+				s.kernelRetryFailures = 0
+			}
+			delay := kernelSwitchRetryDelays[min(s.kernelRetryFailures, len(kernelSwitchRetryDelays)-1)]
+			s.kernelRetryFailures++
+			s.kernelRetryHash = retryKey
+			s.kernelRetryAt = time.Now().Add(delay)
+			nlog.Core().Warn("kernel switch failed; previous kernel restored",
+				"to", kind, "failures", s.kernelRetryFailures, "retry_after", delay)
+		}
+		return fmt.Errorf("start %s: %w", kind, err)
+	}
+	if !handoff && old.IsRunning() {
 		s.stopAndCollect(ctx, old)
 	}
 	s.tracker.ResetCounters()
@@ -269,21 +308,27 @@ func (r *rebuildBackoff) failed(key string) time.Duration {
 // starts, and if it fails the previous one (restoreUsers, the applied config,
 // TLS and custom_config snapshot) is started again. Interrupting attempts back
 // off like kernel switches do.
-func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []model.UserSpec, tls kernel.TLSCert, customConfig map[string]any, retry *rebuildBackoff) error {
+func (s *Service) rebuildKernel(ctx context.Context, spec *model.NodeSpec, users, restoreUsers []model.UserSpec, tls kernel.TLSCert, customConfig map[string]any, retry *rebuildBackoff) error {
 	k := s.kernel
+	activeUsers := s.withoutQueuedRevocations(users)
 	restoreSnapshot := func() { setKernelCustomConfig(k, s.appliedState.CustomConfig) }
 	retryKey := rebuildKey(spec, customConfig)
-	if retry.deferred(retryKey) {
+	if len(activeUsers) != 0 && retry.deferred(retryKey) {
 		return errKernelSwitchDeferred
 	}
 	setKernelCustomConfig(k, customConfig)
-	if checker, ok := k.(interface {
-		CheckConfig(*model.NodeSpec, []model.UserSpec, kernel.TLSCert) error
-	}); ok {
-		if err := checker.CheckConfig(spec, users, tls); err != nil {
-			restoreSnapshot()
-			return fmt.Errorf("check %s configuration: %w", s.kernelType, err)
-		}
+	checkUsers := activeUsers
+	if len(checkUsers) == 0 {
+		checkUsers = users
+	}
+	if err := checkCandidate(k, s.kernelType, spec, checkUsers, tls); err != nil {
+		restoreSnapshot()
+		return err
+	}
+	if len(activeUsers) == 0 {
+		s.stopAndCollect(ctx, k)
+		s.appliedState.CustomConfig = customConfig
+		return nil
 	}
 	// A kernel that can replace its listener in place keeps serving throughout.
 	inPlace := true
@@ -293,6 +338,11 @@ func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []mode
 	if inPlace {
 		err := s.startOn(k, spec, users, tls)
 		if err == nil {
+			s.appliedState.CustomConfig = customConfig
+			return nil
+		}
+		if errors.Is(err, errNoActiveUsers) {
+			s.stopAndCollect(ctx, k)
 			s.appliedState.CustomConfig = customConfig
 			return nil
 		}
@@ -320,10 +370,15 @@ func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []mode
 		}
 		return nil
 	}
+	if errors.Is(err, errNoActiveUsers) {
+		s.stopAndCollect(ctx, k)
+		s.appliedState.CustomConfig = customConfig
+		return nil
+	}
 	restoreSnapshot()
 	delay := retry.failed(retryKey)
 	previous := s.appliedState.Config
-	if previous == nil || len(restoreUsers) == 0 {
+	if previous == nil || len(s.withoutQueuedRevocations(restoreUsers)) == 0 {
 		// Nothing to restore: do not report a kernel without listeners as running.
 		k.Stop()
 		return fmt.Errorf("start %s: %w", s.kernelType, err)

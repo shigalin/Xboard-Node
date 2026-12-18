@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,24 @@ func TestKernelSwitchPreflightKeepsRunningKernelOnNativeConfigError(t *testing.T
 	}
 	if !old.IsRunning() || old.startCalls != 0 || s.kernel != old || s.lastConfig != previous {
 		t.Fatal("preflight failure interrupted the previous kernel")
+	}
+
+	// A queued replacement leaves no credentials for Start. The candidate
+	// must still pass the same preflight before we give up the old config.
+	s.mailbox.MarkReady()
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUsers, Users: []model.UserSpec{userB}})
+	for _, port := range []int{previous.ServerPort, previous.ServerPort + 1} {
+		next.ServerPort = port
+		if err := s.applyNodeConfig(ctx, next); err == nil || !strings.Contains(err.Error(), "check xray configuration") {
+			t.Fatalf("port %d: skipped preflight with all old users revoked: %v", port, err)
+		}
+		if !old.IsRunning() || s.kernel != old || s.lastConfig != previous {
+			t.Fatal("invalid switch discarded the working configuration")
+		}
+	}
+	s.drainMailbox(ctx)
+	if !old.IsRunning() || !slices.Equal(s.kernelUsers, []model.UserSpec{userB}) {
+		t.Fatal("replacement user was not served by the previous kernel")
 	}
 }
 

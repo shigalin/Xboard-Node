@@ -801,6 +801,9 @@ func (s *Service) startKernel(nc *model.NodeSpec, users []model.UserSpec) bool {
 	tls := s.cert.TLSCert()
 	if err := s.startOn(s.kernel, nc, users, tls); err != nil {
 		setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
+		if errors.Is(err, errNoActiveUsers) {
+			return true
+		}
 		nlog.Core().Error("failed to start kernel", "error", err)
 		return false
 	}

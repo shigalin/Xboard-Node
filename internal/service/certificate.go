@@ -27,7 +27,7 @@ type certificateResult struct {
 
 // refreshActiveCertificate uses the already applied config and the active
 // manager's renewed PEM. It leaves any candidate config and ACME job alone.
-func (s *Service) refreshActiveCertificate() {
+func (s *Service) refreshActiveCertificate(ctx context.Context) {
 	spec := s.appliedState.Config
 	if spec == nil || !requiresTLSCertificate(spec) || !s.kernel.IsRunning() {
 		return
@@ -37,14 +37,16 @@ func (s *Service) refreshActiveCertificate() {
 		bytes.Equal(tls.KeyPEM, s.appliedState.TLS.KeyPEM)) {
 		return
 	}
-	if err := s.reloadRunningKernel(spec, tls, s.appliedState.CustomConfig, &s.certRenewRetry); err != nil {
+	if err := s.reloadRunningKernel(ctx, spec, tls, s.appliedState.CustomConfig, &s.certRenewRetry); err != nil {
 		if !errors.Is(err, errKernelSwitchDeferred) {
 			nlog.Core().Warn("failed to apply renewed certificate", "error", err)
 		}
 		return
 	}
-	s.appliedState.TLS = tls
-	s.certRenewRetry = rebuildBackoff{}
+	if s.kernel.IsRunning() {
+		s.appliedState.TLS = tls
+		s.certRenewRetry = rebuildBackoff{}
+	}
 }
 
 func (s *Service) setCertificateTarget(target *config.CertConfig) {

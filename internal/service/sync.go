@@ -73,7 +73,7 @@ func (s *Service) syncPass(ctx context.Context, in syncInput) {
 		s.applySync(ctx, users, regranted, spec, recover)
 	}
 	if recover {
-		s.refreshActiveCertificate()
+		s.refreshActiveCertificate(ctx)
 	}
 	if poll {
 		s.requestPoll(ctx)
@@ -147,7 +147,7 @@ func (s *Service) converge(ctx context.Context, spec *model.NodeSpec, recover, u
 			s.pendingConfig = nil
 		}
 	}
-	if recover && !s.kernel.IsRunning() && len(s.lastUsers) > 0 && s.lastConfig != nil {
+	if recover && !s.kernel.IsRunning() && len(s.withoutQueuedRevocations(s.lastUsers)) > 0 && s.lastConfig != nil {
 		if !s.startKernel(s.lastConfig, s.lastUsers) && usersChanged {
 			s.userRefetch = true
 		}
@@ -200,7 +200,7 @@ func (s *Service) syncKernelUsers(ctx context.Context, target []model.UserSpec, 
 		// Roll back configuration only, never to revoked credentials.
 		restore = nil
 	}
-	if err := s.rebuildKernel(s.lastConfig, target, restore, s.appliedState.TLS, s.appliedState.CustomConfig, &s.userRebuildRetry); err != nil {
+	if err := s.rebuildKernel(ctx, s.lastConfig, target, restore, s.appliedState.TLS, s.appliedState.CustomConfig, &s.userRebuildRetry); err != nil {
 		nlog.Core().Error("kernel rebuild for user update failed", "error", err)
 		s.userRefetch = true
 		if revokes {
@@ -214,13 +214,24 @@ func (s *Service) syncKernelUsers(ctx context.Context, target []model.UserSpec, 
 		}
 		return
 	}
-	s.recordKernelStarted(s.lastConfig, target, s.appliedState.TLS)
+	if s.kernel.IsRunning() {
+		s.recordKernelStarted(s.lastConfig, target, s.appliedState.TLS)
+	} else {
+		s.appliedState.Users = nil
+	}
 }
+
+// errNoActiveUsers reports that every candidate user already has a queued
+// revocation in the mailbox, so no listener should be started for them.
+var errNoActiveUsers = errors.New("all users revoked by queued update")
 
 // startOn and reloadOn are the only calls that hand a user list to a new
 // listener. Credentials a queued push revokes are left out.
 func (s *Service) startOn(k kernel.Kernel, spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
 	users = s.withoutQueuedRevocations(users)
+	if len(users) == 0 {
+		return errNoActiveUsers
+	}
 	if err := k.Start(spec, users, tls); err != nil {
 		return err
 	}
@@ -230,6 +241,9 @@ func (s *Service) startOn(k kernel.Kernel, spec *model.NodeSpec, users []model.U
 
 func (s *Service) reloadOn(spec *model.NodeSpec, tls kernel.TLSCert) error {
 	users := s.withoutQueuedRevocations(s.lastUsers)
+	if len(users) == 0 {
+		return errNoActiveUsers
+	}
 	if err := s.kernel.Reload(spec, users, tls); err != nil {
 		return err
 	}
