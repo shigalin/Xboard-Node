@@ -331,9 +331,6 @@ func (x *Xray) CheckConfig(spec *model.NodeSpec, users []model.UserSpec, tls ker
 // instance restart for most transport/TLS settings, it triggers a full restart
 // if any kernel-affecting fields (hash mismatch) have changed.
 func (x *Xray) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
-	x.updateDispatcherLimits(users)
-	x.updateBandwidthLimits(users)
-
 	newHash := kernel.ComputeHash(nodeConfig, users)
 
 	x.mu.Lock()
@@ -341,6 +338,8 @@ func (x *Xray) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls ke
 	if same {
 		x.users = users
 		x.mu.Unlock()
+		x.updateDispatcherLimits(users)
+		x.updateBandwidthLimits(users)
 		x.devices.UpdateUsers(users)
 		nlog.Core().Debug("xray: limits updated, kernel configuration unchanged")
 		return nil
