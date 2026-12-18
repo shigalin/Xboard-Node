@@ -871,9 +871,13 @@ func startWithTimeout(inst *xrayCore.Instance, timeout time.Duration) error {
 // stopAccepting makes a replaced instance refuse new connections. Inbounds
 // share their port through SO_REUSEPORT, so an open old listener would keep
 // taking new connections with stale users and limits while it drains.
-// Established stream connections keep running. UDP-based listeners (Hysteria,
-// mKCP, XHTTP over HTTP/3, Shadowsocks UDP) carry every flow on one socket, so
-// Xray-core closes them and their clients reconnect to the new instance.
+// Established streams can drain. XHTTP over HTTP/1.1 or HTTP/2 drains active
+// requests, but a packet-up session can stall if later uploads reach the new
+// listener, which has its own session table. See ListenXH, upsertSession and
+// StopAccepting in Xray-core's transport/internet/splithttp/hub.go.
+// UDP-based listeners (Hysteria, mKCP, XHTTP over HTTP/3, Shadowsocks UDP)
+// carry every flow on one socket, so Xray-core closes them and their clients
+// reconnect to the new instance.
 func stopAccepting(inst *xrayCore.Instance) {
 	if inst == nil {
 		return
