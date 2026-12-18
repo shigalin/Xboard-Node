@@ -593,14 +593,20 @@ func (s *Service) wsDiscovery(ctx context.Context) {
 	if pushClient != nil {
 		if s.wsClient == nil {
 			nlog.Core().Info("push discovery: control plane enabled push, creating client")
-			s.metricsMu.Lock()
-			s.wsClient = pushClient
-			s.wsDisconnectAt = time.Time{}
-			s.metricsMu.Unlock()
-			// wsDisconnectAt restarts with this client's first report.
-			s.mailbox.ForgetStatus()
-			s.startWSClient(ctx)
+		} else {
+			nlog.Core().Info("push discovery: push disconnected for >10min, replacing client")
+			if s.wsCancel != nil {
+				s.wsCancel()
+			}
+			s.wsCancel = nil
 		}
+		s.metricsMu.Lock()
+		s.wsClient = pushClient
+		s.wsDisconnectAt = time.Time{}
+		s.metricsMu.Unlock()
+		// wsDisconnectAt restarts with this client's first report.
+		s.mailbox.ForgetStatus()
+		s.startWSClient(ctx)
 	} else if s.wsClient != nil {
 		nlog.Core().Info("push discovery: control plane disabled push, switching to polling")
 		if s.wsCancel != nil {

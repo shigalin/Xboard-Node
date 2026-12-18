@@ -495,3 +495,36 @@ func TestWSClient_UserDeltaEvent(t *testing.T) {
 		t.Errorf("unexpected DeltaUsers: %+v", received[0].DeltaUsers)
 	}
 }
+
+func TestWSCancelDuringAuth(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	connected := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		close(connected)
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ws := NewWSClient("ws"+strings.TrimPrefix(srv.URL, "http"), "", 1, WSClientConfig{}, nil, nil, nil)
+	done := make(chan struct{})
+	go func() { ws.Run(ctx); close(done) }()
+	select {
+	case <-connected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting for WS upgrade")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel did not interrupt the first WS read")
+	}
+}

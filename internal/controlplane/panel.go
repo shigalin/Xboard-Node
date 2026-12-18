@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/config"
@@ -20,6 +21,11 @@ type PanelControlPlane struct {
 	// One mailbox per node outlives each push client, so a client created
 	// by discovery keeps the history of the one it replaces.
 	mailbox *NodeMailbox
+
+	// Serialize replacement with the last mailbox write of the old client.
+	// Cancellation alone cannot withdraw a callback already in progress.
+	pushMu      sync.Mutex
+	currentPush *panelPushClient
 }
 
 type panelPushClient struct {
@@ -155,10 +161,10 @@ func (p *PanelControlPlane) Discover(ctx context.Context, metricsFn func() map[s
 		return nil, ctx.Err()
 	default:
 	}
-	if hs.WebSocket.Enabled && hs.WebSocket.WSURL != "" {
-		return p.newPushClient(metricsFn, hs.WebSocket.WSURL), nil
+	if !hs.WebSocket.Enabled {
+		hs.WebSocket.WSURL = ""
 	}
-	return nil, nil
+	return p.newPushClient(metricsFn, hs.WebSocket.WSURL), nil
 }
 
 func (p *PanelControlPlane) Report(payload ReportPayload) error {
@@ -179,13 +185,20 @@ func (p *PanelControlPlane) Metrics() APIMetrics {
 }
 
 func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{}, wsURL string) PushClient {
+	p.pushMu.Lock()
+	defer p.pushMu.Unlock()
+	if wsURL == "" {
+		p.currentPush = nil
+		return nil
+	}
+	client := &panelPushClient{}
 	cfg := panel.WSClientConfig{
 		StatusInterval:   time.Duration(p.wsCfg.StatusInterval) * time.Second,
 		HandshakeTimeout: time.Duration(p.wsCfg.HandshakeTimeout) * time.Second,
 		BackoffInitial:   time.Duration(p.wsCfg.BackoffInitial) * time.Second,
 		BackoffMax:       time.Duration(p.wsCfg.BackoffMax) * time.Second,
 	}
-	inner := panel.NewWSClient(
+	client.inner = panel.NewWSClient(
 		wsURL,
 		p.cfg.Token,
 		p.cfg.NodeID,
@@ -196,14 +209,23 @@ func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{
 				nlog.Core().Warn("invalid ws event config, dropping event", "type", event.Type, "error", err)
 				return
 			}
-			p.mailbox.Apply(translated)
+			p.pushMu.Lock()
+			defer p.pushMu.Unlock()
+			if p.currentPush == client {
+				p.mailbox.Apply(translated)
+			}
 		},
 		func(status panel.WSStatusChange) {
-			p.mailbox.ApplyStatus(StatusChange{Connected: status.Connected})
+			p.pushMu.Lock()
+			defer p.pushMu.Unlock()
+			if p.currentPush == client {
+				p.mailbox.ApplyStatus(StatusChange{Connected: status.Connected})
+			}
 		},
 		metricsFn,
 	)
-	return &panelPushClient{inner: inner}
+	p.currentPush = client
+	return client
 }
 
 func TranslateWSEvent(event panel.WSEvent, kcfg config.KernelConfig) (Event, error) {

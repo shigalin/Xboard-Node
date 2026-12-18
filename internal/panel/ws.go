@@ -176,7 +176,7 @@ func (w *WSClient) Run(ctx context.Context) {
 			w.notifyStatus(false)
 		}
 
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			nlog.Core().Warn("ws disconnected", "error", err)
 			if !wasConnected {
 				w.notifyStatus(false)
@@ -241,6 +241,10 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
+	// DialContext stops owning the socket after upgrade. Interrupt even the
+	// first read if discovery replaces this client before authentication.
+	stopClose := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopClose()
 	defer conn.Close()
 
 	conn.SetReadLimit(10 << 20) // 10MB max message size
@@ -250,6 +254,10 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 	if err := conn.ReadJSON(&firstMsg); err != nil {
 		return fmt.Errorf("read auth response: %w", err)
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	stopClose()
 	nlog.Core().Debug("ws recv")
 
 	if firstMsg.Event == "error" {
@@ -284,6 +292,11 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 
 	errCh := make(chan error, 1)
 	done := make(chan struct{})
+	// A write error must also stop the reader before the next dial.
+	defer func() {
+		conn.Close()
+		<-done
+	}()
 	go func() {
 		defer close(done)
 		for {
@@ -293,6 +306,9 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 				case errCh <- err:
 				default:
 				}
+				return
+			}
+			if ctx.Err() != nil {
 				return
 			}
 			nlog.Core().Debug("ws recv")
@@ -313,7 +329,6 @@ func (w *WSClient) connect(ctx context.Context) (retErr error) {
 			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			conn.WriteMessage(websocket.CloseMessage,
 				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-			<-done
 			return nil
 
 		case err := <-errCh:

@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	panelapi "github.com/cedar2025/xboard-node/internal/panel"
@@ -103,5 +106,66 @@ func TestTranslateWSEventRejectsUnsupportedProtocolForKernel(t *testing.T) {
 	}
 	if translated.ConfigErr == nil || !strings.Contains(translated.ConfigErr.Error(), `translate node config: validate custom outbounds: custom_outbounds[0].protocol "hysteria2" is not supported by kernel "xray"`) {
 		t.Fatalf("unexpected error: %v", translated.ConfigErr)
+	}
+}
+
+// The two clients deliberately overlap. A pong proves the old reader processed
+// the preceding snapshot, even when the mailbox correctly ignored it.
+func TestPushReplacementIgnoresOldClient(t *testing.T) {
+	sockets := make(chan *websocket.Conn, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var up websocket.Upgrader
+		if c, err := up.Upgrade(w, r, nil); err == nil {
+			sockets <- c
+		}
+	}))
+	defer server.Close()
+	p := NewPanelControlPlane(config.PanelConfig{NodeID: 1}, config.WSConfig{}, config.KernelConfig{})
+	p.mailbox.MarkReady()
+	start := func() (*websocket.Conn, func()) {
+		client := p.newPushClient(nil, "ws"+strings.TrimPrefix(server.URL, "http"))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { client.Run(ctx); close(done) }()
+		t.Cleanup(cancel)
+		select {
+		case c := <-sockets:
+			t.Cleanup(func() { c.Close() })
+			return c, func() {
+				cancel()
+				c.Close()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("waiting for old client to exit")
+				}
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiting for WS upgrade")
+			return nil, nil
+		}
+	}
+	snapshot := func(c *websocket.Conn, id int) {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if err := c.WriteJSON(map[string]any{"event": "sync.users", "data": map[string]any{"users": []panelapi.User{{ID: id}}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.WriteJSON(map[string]string{"event": "ping"}); err != nil {
+			t.Fatal(err)
+		}
+		var reply struct{ Event string }
+		if err := c.ReadJSON(&reply); err != nil || reply.Event != "pong" {
+			t.Fatalf("waiting for pong: %v", err)
+		}
+	}
+	old, stopOld := start()
+	current, _ := start()
+	snapshot(current, 2)
+	snapshot(old, 1)
+	stopOld()
+	b := p.mailbox.DrainIfReady(nil)
+	if !b.Connected || b.Disconnected || len(b.Users) != 1 || b.Users[0].ID != 2 {
+		t.Fatalf("obsolete client changed mailbox: connected=%t disconnect=%t kept current user=%t", b.Connected, b.Disconnected, len(b.Users) == 1 && b.Users[0].ID == 2)
 	}
 }

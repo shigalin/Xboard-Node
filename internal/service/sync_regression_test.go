@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,5 +122,56 @@ func TestSyncRegrantTerminatesSessionsAcrossRouteReload(t *testing.T) {
 	case <-kicked:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the pre-interruption session to close")
+	}
+}
+
+type fakePushClient struct {
+	started atomic.Bool
+	stopped atomic.Bool
+}
+
+func (c *fakePushClient) Run(ctx context.Context) {
+	c.started.Store(true)
+	<-ctx.Done()
+	c.stopped.Store(true)
+}
+func (*fakePushClient) IsConnected() bool                             { return false }
+func (*fakePushClient) SendDeviceReport(map[int][]string, int64) bool { return false }
+
+type fakeDiscoverSource struct {
+	controlplane.Source
+	discovered controlplane.PushClient
+}
+
+func (*fakeDiscoverSource) SupportsDiscovery() bool { return true }
+func (*fakeDiscoverSource) SupportsPolling() bool   { return false }
+func (s *fakeDiscoverSource) Discover(context.Context, func() map[string]interface{}) (controlplane.PushClient, error) {
+	return s.discovered, nil
+}
+
+func TestWSDiscoveryReplacesClientAfterLongDisconnect(t *testing.T) {
+	oldClient := &fakePushClient{}
+	newClient := &fakePushClient{}
+
+	s := newTestService(&fakeKernel{})
+	s.source = &fakeDiscoverSource{discovered: newClient}
+	s.mailbox = controlplane.NewNodeMailbox()
+	s.wsClient = oldClient
+	var oldCancelled atomic.Bool
+	s.wsCancel = func() { oldCancelled.Store(true) }
+	s.wsDisconnectAt = time.Now().Add(-11 * time.Minute)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.wsDiscovery(ctx)
+
+	if !oldCancelled.Load() {
+		t.Fatal("old wsClient cancel was not called when replacing client after >10m disconnect")
+	}
+	if s.wsClient != newClient {
+		t.Fatal("wsDiscovery ignored newly discovered PushClient after >10m disconnect")
+	}
+	if s.wsCancel != nil {
+		s.wsCancel()
 	}
 }
