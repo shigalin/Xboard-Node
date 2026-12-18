@@ -537,6 +537,47 @@ func TestKernelSwitchRestoresPreviousListenerAfterSamePortStartFailure(t *testin
 	}
 }
 
+// A rebuild whose restore also fails stops the kernel without collecting, and
+// trackAndEnforce skips a stopped kernel. The switch resets the counters, so it
+// is the last chance to report what that kernel still holds.
+func TestKernelSwitchCollectsTrafficFromStoppedKernel(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		running   bool
+		collected bool
+	}{
+		{name: "running on another port", running: true},
+		{name: "stopped without collection"},
+		{name: "stopped after collection", collected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox"}}
+			s := NewWithControlPlane(cfg, &kernelTestControlPlane{})
+			old := &shutdownTrafficKernel{fakeKernel: &fakeKernel{running: tc.running}}
+			s.kernel = old
+			previous := &model.NodeSpec{Protocol: "vless", ServerPort: 12345}
+			s.lastConfig = previous
+			s.appliedState.Config = previous
+			s.updateUserState([]model.UserSpec{{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"}})
+			if tc.collected {
+				s.stopAndCollect(ctx, old)
+			}
+			next := &model.NodeSpec{Protocol: "vless", ServerPort: previous.ServerPort + 1}
+			candidate := &fakeKernel{}
+			if err := s.switchKernel(ctx, candidate, "xray", next, kernel.TLSCert{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if s.kernel != kernel.Kernel(candidate) || !candidate.IsRunning() {
+				t.Fatal("the switch did not complete")
+			}
+			if got := s.tracker.FlushTraffic()[1][0]; got != 20 {
+				t.Fatalf("collected %d bytes from the previous kernel; want its 20 bytes exactly once", got)
+			}
+		})
+	}
+}
+
 func (p *kernelTestControlPlane) Initial(context.Context, func() map[string]interface{}) (controlplane.Bootstrap, error) {
 	node, err := model.NodeSpecFromPanelValidated(&p.node, p.kcfg)
 	return controlplane.Bootstrap{Config: node, Users: p.users, Devices: panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.1"}}}}, err

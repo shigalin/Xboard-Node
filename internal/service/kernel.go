@@ -254,7 +254,9 @@ func (s *Service) switchKernel(ctx context.Context, next kernel.Kernel, kind str
 		}
 		return fmt.Errorf("start %s: %w", kind, err)
 	}
-	if !handoff && old.IsRunning() {
+	if !handoff {
+		// Also when old is already stopped: a failed rebuild stops it without
+		// collecting, and the tracker's deltas make a second collection free.
 		s.stopAndCollect(ctx, old)
 	}
 	s.tracker.ResetCounters()
