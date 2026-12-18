@@ -43,7 +43,6 @@ type Orchestrator struct {
 	// and each node service drains the latest state when ready.
 	eventsMu  sync.RWMutex
 	mailboxes map[int]*controlplane.NodeMailbox
-	statuses  map[int]chan<- controlplane.StatusChange
 
 	// Shared WS client (nil when WS is disabled).
 	ws       *panel.WSClient
@@ -69,7 +68,6 @@ func New(cfg *config.Config) *Orchestrator {
 		client:    panel.NewClient(panelCfg),
 		nodes:     make(map[int]*nodeHandle),
 		mailboxes: make(map[int]*controlplane.NodeMailbox),
-		statuses:  make(map[int]chan<- controlplane.StatusChange),
 	}
 }
 
@@ -143,6 +141,10 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 	h := &nodeHandle{cancel: cancel, done: done, mailbox: mb, certDir: certDir}
 	o.nodes[mn.ID] = h
 	o.eventsMu.Lock()
+	// Status reports are delivered under this lock, so the node starts from
+	// the connection's current state and sees every later change. A report
+	// that the connection is still down is then not a disconnect for it.
+	mb.SeedStatus(o.ws != nil && o.ws.IsConnected())
 	o.mailboxes[mn.ID] = mb
 	o.eventsMu.Unlock()
 	o.mu.Unlock()
@@ -157,15 +159,7 @@ func (o *Orchestrator) startNode(ctx context.Context, mn panel.MachineNode) {
 		}
 	}
 
-	// The registerFn is called by MachinePanelControlPlane.Initial() to expose
-	// the node mailbox + status channel to the Service.
-	nodeID := mn.ID
-	registerFn := func(st chan<- controlplane.StatusChange) *controlplane.NodeMailbox {
-		o.registerNode(nodeID, h, st)
-		return mb
-	}
-
-	cp := controlplane.NewMachinePanelControlPlane(perNodeClient, nodeCfg.Kernel, push, registerFn)
+	cp := controlplane.NewMachinePanelControlPlane(perNodeClient, nodeCfg.Kernel, push, mb)
 	svc := service.NewWithControlPlane(nodeCfg, cp)
 
 	nlog.Core().Info(fmt.Sprintf("machine: starting node %d (%s/%s)",
@@ -341,27 +335,15 @@ func (o *Orchestrator) onWSEvent(event panel.WSEvent) {
 	mailbox.Apply(translated)
 }
 
-// onWSStatus broadcasts WS connectivity changes to all registered nodes.
+// onWSStatus records WS connectivity in every node's mailbox, including
+// nodes still fetching their initial REST snapshot.
 func (o *Orchestrator) onWSStatus(status panel.WSStatusChange) {
 	change := controlplane.StatusChange{Connected: status.Connected}
 	o.eventsMu.RLock()
 	defer o.eventsMu.RUnlock()
-	for _, ch := range o.statuses {
-		select {
-		case ch <- change:
-		default:
-		}
+	for _, mb := range o.mailboxes {
+		mb.ApplyStatus(change)
 	}
-}
-
-func (o *Orchestrator) registerNode(nodeID int, h *nodeHandle, st chan<- controlplane.StatusChange) {
-	o.mu.Lock()
-	if o.nodes[nodeID] == h {
-		o.eventsMu.Lock()
-		o.statuses[nodeID] = st
-		o.eventsMu.Unlock()
-	}
-	o.mu.Unlock()
 }
 
 func (o *Orchestrator) unregisterNode(nodeID int, h *nodeHandle) {
@@ -370,7 +352,6 @@ func (o *Orchestrator) unregisterNode(nodeID int, h *nodeHandle) {
 		delete(o.nodes, nodeID)
 		o.eventsMu.Lock()
 		delete(o.mailboxes, nodeID)
-		delete(o.statuses, nodeID)
 		o.eventsMu.Unlock()
 	}
 	o.mu.Unlock()

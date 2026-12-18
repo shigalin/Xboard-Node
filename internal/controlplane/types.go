@@ -90,10 +90,13 @@ type PushClient interface {
 }
 
 type Source interface {
-	Initial(ctx context.Context, metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange) (Bootstrap, error)
+	// Initial returns the mailbox that receives push events and connectivity,
+	// if the source pushes at all.
+	Initial(ctx context.Context, metricsFn func() map[string]interface{}) (Bootstrap, error)
 	// Poll may return a partial snapshot with an error from one request.
 	Poll(ctx context.Context) (Snapshot, error)
-	Discover(ctx context.Context, metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange) (PushClient, error)
+	// Discover returns a push client that writes into the Initial mailbox.
+	Discover(ctx context.Context, metricsFn func() map[string]interface{}) (PushClient, error)
 	Metrics() APIMetrics
 	SupportsPolling() bool
 	SupportsDiscovery() bool

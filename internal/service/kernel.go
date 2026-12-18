@@ -95,7 +95,9 @@ func (s *Service) applyNodeConfig(ctx context.Context, spec *model.NodeSpec) err
 			return err
 		}
 	} else if len(s.lastUsers) == 0 {
-		s.kernel.Stop()
+		if s.kernel.IsRunning() {
+			s.stopAndCollect(ctx, s.kernel)
+		}
 	} else if s.kernel.IsRunning() {
 		if !unchanged {
 			if err := s.reloadRunningKernel(spec, tls, customConfig, &s.rebuildRetry); err != nil {
@@ -107,7 +109,7 @@ func (s *Service) applyNodeConfig(ctx context.Context, spec *model.NodeSpec) err
 		}
 	} else {
 		setKernelCustomConfig(s.kernel, customConfig)
-		if err := s.kernel.Start(spec, s.lastUsers, tls); err != nil {
+		if err := s.startOn(s.kernel, spec, s.lastUsers, tls); err != nil {
 			setKernelCustomConfig(s.kernel, s.appliedState.CustomConfig)
 			return fmt.Errorf("start kernel: %w", err)
 		}
@@ -151,7 +153,7 @@ func (s *Service) reloadRunningKernel(spec *model.NodeSpec, tls kernel.TLSCert, 
 	// before releasing the listener that is serving.
 	if s.appliedState.Config != nil && spec.ServerPort == s.appliedState.Config.ServerPort &&
 		sameCustomConfig(customConfig, s.appliedState.CustomConfig) {
-		if err := s.kernel.Reload(spec, s.lastUsers, tls); err == nil {
+		if err := s.reloadOn(spec, tls); err == nil {
 			return nil
 		} else {
 			nlog.Core().Info("hot reload not possible, rebuilding kernel", "reason", err)
@@ -191,10 +193,10 @@ func (s *Service) switchKernel(ctx context.Context, next kernel.Kernel, kind str
 			}
 			s.stopAndCollect(ctx, old)
 		}
-		if err := next.Start(spec, s.lastUsers, tls); err != nil {
+		if err := s.startOn(next, spec, s.lastUsers, tls); err != nil {
 			next.Stop()
 			if previous != nil && !old.IsRunning() {
-				if restoreErr := old.Start(previous, s.lastUsers, s.appliedState.TLS); restoreErr != nil {
+				if restoreErr := s.startOn(old, previous, s.lastUsers, s.appliedState.TLS); restoreErr != nil {
 					return fmt.Errorf("start %s: %w; restore %s: %w", kind, err, s.kernelType, restoreErr)
 				}
 			}
@@ -289,7 +291,7 @@ func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []mode
 		inPlace = probe.CanReplaceInPlace(spec)
 	}
 	if inPlace {
-		err := k.Start(spec, users, tls)
+		err := s.startOn(k, spec, users, tls)
 		if err == nil {
 			s.appliedState.CustomConfig = customConfig
 			return nil
@@ -310,7 +312,7 @@ func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []mode
 	if !released {
 		k.Stop()
 	}
-	err := k.Start(spec, users, tls)
+	err := s.startOn(k, spec, users, tls)
 	if err == nil {
 		s.appliedState.CustomConfig = customConfig
 		if retry.key == retryKey {
@@ -328,20 +330,20 @@ func (s *Service) rebuildKernel(spec *model.NodeSpec, users, restoreUsers []mode
 	}
 	// Restore at once: the usual cause is the new config itself, and the
 	// previous listener should be back within milliseconds.
-	restoreErr := k.Start(previous, restoreUsers, s.appliedState.TLS)
+	restoreErr := s.startOn(k, previous, restoreUsers, s.appliedState.TLS)
 	if restoreErr != nil && released {
 		// The previous config cannot start either, so the released instance
 		// still holds something besides its listeners. Free everything, then
 		// try the new config once more and fall back to the previous one.
 		k.Stop()
 		setKernelCustomConfig(k, customConfig)
-		if retryErr := k.Start(spec, users, tls); retryErr == nil {
+		if retryErr := s.startOn(k, spec, users, tls); retryErr == nil {
 			s.appliedState.CustomConfig = customConfig
 			*retry = rebuildBackoff{}
 			return nil
 		}
 		restoreSnapshot()
-		restoreErr = k.Start(previous, restoreUsers, s.appliedState.TLS)
+		restoreErr = s.startOn(k, previous, restoreUsers, s.appliedState.TLS)
 	}
 	if restoreErr != nil {
 		// Stop for real so later polls see a stopped kernel and retry.

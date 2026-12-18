@@ -124,6 +124,7 @@ func newTestService(k *fakeKernel) *Service {
 		limiter:      sharedLimiter,
 		speedTracker: limiter.NewSpeedTracker(sharedLimiter),
 		cert:         cert.NewManager(config.CertConfig{}),
+		tracker:      tracker.New(),
 	}
 	k.SetSpeedLimitFunc(s.speedTracker.GetLimiter)
 	k.SetDeviceLimitFunc(s.limiter.GetDeviceLimitByUUID)
@@ -205,6 +206,7 @@ func TestApplyUserUpdateFailsClosedWhenKernelAndRestartFail(t *testing.T) {
 	}
 }
 
+// A pushed delta reaches the kernel as the coalesced full list.
 func TestApplyUserDeltaAddPreparesLimiterBeforeKernelUpdate(t *testing.T) {
 	k := &fakeKernel{running: true}
 	s := newTestService(k)
@@ -213,19 +215,19 @@ func TestApplyUserDeltaAddPreparesLimiterBeforeKernelUpdate(t *testing.T) {
 	s.updateUserState(oldUsers)
 
 	delta := []model.UserSpec{{ID: 2, UUID: "uuid-new", SpeedLimit: 8}}
-	k.onAddUsers = func(users []model.UserSpec) {
-		if len(users) != 1 || users[0].UUID != "uuid-new" {
-			t.Fatalf("unexpected users passed to AddUsers: %#v", users)
+	k.onUpdateUsers = func(users []model.UserSpec) {
+		if len(users) != 2 || !hasUser(users, 1) || !hasUser(users, 2) {
+			t.Fatalf("unexpected users passed to UpdateUsers: %#v", users)
 		}
 		if got := k.speedLimitFunc("uuid-new"); got == nil {
-			t.Fatal("expected delta user's limiter to be visible before kernel AddUsers")
+			t.Fatal("expected delta user's limiter to be visible before kernel UpdateUsers")
 		}
 	}
 
 	s.applyUserDelta(context.Background(), "add", delta)
 
-	if got := k.addCalls; got != 1 {
-		t.Fatalf("AddUsers call count = %d, want 1", got)
+	if got := k.updateCalls; got != 1 {
+		t.Fatalf("UpdateUsers call count = %d, want 1", got)
 	}
 	if s.speedTracker.GetLimiter("uuid-new") == nil {
 		t.Fatal("expected limiter for delta-added user after successful update")

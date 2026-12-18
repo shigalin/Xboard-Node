@@ -107,7 +107,8 @@ func TestNonTLSConfigCanStartWithInvalidCertificateOverride(t *testing.T) {
 	next := *s.lastConfig
 	next.CertConfig = &config.CertConfig{CertMode: "none"}
 	s.handleWSEvent(ctx, controlplane.Event{Type: controlplane.EventSyncConfig, Config: &next})
-	if s.lastConfig != &next || !s.kernel.IsRunning() || s.cert != active || !active.HasCert() {
+	// The mailbox hands the service its own copy of a pushed config.
+	if computeConfigHash(s.lastConfig) != computeConfigHash(&next) || !s.kernel.IsRunning() || s.cert != active || !active.HasCert() {
 		t.Fatal("empty certificate override removed local material or blocked the config update")
 	}
 }
@@ -312,7 +313,7 @@ func TestStoppedUserUpdateSurvivesRefusedStart(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"route":{"rules":[]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.applyPullResult(ctx, pullResult{users: users, userHash: computeUserHash(users), wsConfigRevision: s.wsConfigRevision, wsUserRevision: s.wsUserRevision})
+	s.applyPullResult(ctx, pullResult{users: users, userHash: computeUserHash(users), wsConfigRevision: s.wsConfigRevision})
 	if stopped.startCalls != 1 || !stopped.IsRunning() || len(s.lastUsers) != 1 {
 		t.Fatal("re-read users were not applied")
 	}
@@ -517,7 +518,7 @@ func TestKernelSwitchRestoresPreviousListenerAfterSamePortStartFailure(t *testin
 	}
 }
 
-func (p *kernelTestControlPlane) Initial(context.Context, func() map[string]interface{}, chan<- controlplane.Event, chan<- controlplane.StatusChange) (controlplane.Bootstrap, error) {
+func (p *kernelTestControlPlane) Initial(context.Context, func() map[string]interface{}) (controlplane.Bootstrap, error) {
 	node, err := model.NodeSpecFromPanelValidated(&p.node, p.kcfg)
 	return controlplane.Bootstrap{Config: node, Users: p.users, Devices: panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.1"}}}}, err
 }
@@ -604,12 +605,12 @@ func TestConfigUpdatesSelectKernelAndRejectInvalidConfig(t *testing.T) {
 			}
 			vless := &model.NodeSpec{Protocol: "vless", Network: "tcp"}
 			apply(vless)
-			if s.kernel.Name() != "xray" || s.lastConfig != vless {
+			if s.kernel.Name() != "xray" || computeConfigHash(s.lastConfig) != computeConfigHash(vless) {
 				t.Fatal("vless TCP update did not select Xray")
 			}
 			hy2 := &model.NodeSpec{Protocol: "hysteria", Version: 2, CertConfig: &config.CertConfig{CertMode: "self", CertDir: t.TempDir()}}
 			apply(hy2)
-			if s.kernel.Name() != "sing-box" || s.lastConfig != hy2 {
+			if s.kernel.Name() != "sing-box" || computeConfigHash(s.lastConfig) != computeConfigHash(hy2) {
 				t.Fatal("hysteria2 update did not select sing-box")
 			}
 		})

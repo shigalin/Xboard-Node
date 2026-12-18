@@ -19,25 +19,24 @@ type MachinePanelControlPlane struct {
 	client *panel.Client
 	kcfg   config.KernelConfig
 	push   PushClient // virtual push client from WS mux (may be nil)
-
-	registerFn func(statuses chan<- StatusChange) *NodeMailbox
+	// mailbox receives this node's events and the shared connectivity from
+	// the moment the orchestrator starts the node.
+	mailbox *NodeMailbox
 }
 
 // NewMachinePanelControlPlane creates a per-node control plane for machine mode.
 // push may be nil if WS is unavailable.
-// registerFn is called during Initial() to wire machine mailbox access and status
-// updates into the service loop. It may be nil when WS is not used.
 func NewMachinePanelControlPlane(
 	client *panel.Client,
 	kcfg config.KernelConfig,
 	push PushClient,
-	registerFn func(statuses chan<- StatusChange) *NodeMailbox,
+	mailbox *NodeMailbox,
 ) *MachinePanelControlPlane {
 	return &MachinePanelControlPlane{
-		client:     client,
-		kcfg:       kcfg,
-		push:       push,
-		registerFn: registerFn,
+		client:  client,
+		kcfg:    kcfg,
+		push:    push,
+		mailbox: mailbox,
 	}
 }
 
@@ -51,8 +50,6 @@ func (p *MachinePanelControlPlane) SupportsDeviceReports() bool { return p.push 
 func (p *MachinePanelControlPlane) Initial(
 	ctx context.Context,
 	metricsFn func() map[string]interface{},
-	events chan<- Event,
-	statuses chan<- StatusChange,
 ) (Bootstrap, error) {
 	// In machine mode the orchestrator handles the shared WS handshake, but each
 	// node service still needs one initial REST snapshot so newly discovered nodes
@@ -84,13 +81,10 @@ func (p *MachinePanelControlPlane) Initial(
 		return Bootstrap{}, fmt.Errorf("machine initial devices: %w", err)
 	}
 
-	// Register mailbox access after the initial snapshot is prepared, so the
-	// Service can start the kernel immediately and only then drain coalesced WS
-	// state from the machine mailbox.
+	// The Service starts the kernel from this snapshot and only then drains
+	// the WS state coalesced in the mailbox meanwhile.
 	if p.push != nil {
-		if p.registerFn != nil {
-			bootstrap.Mailbox = p.registerFn(statuses)
-		}
+		bootstrap.Mailbox = p.mailbox
 		bootstrap.Push = p.push
 	}
 
@@ -137,8 +131,6 @@ func (p *MachinePanelControlPlane) SyncDeviceBans(ctx context.Context, reports m
 func (p *MachinePanelControlPlane) Discover(
 	ctx context.Context,
 	metricsFn func() map[string]interface{},
-	events chan<- Event,
-	statuses chan<- StatusChange,
 ) (PushClient, error) {
 	return nil, nil
 }

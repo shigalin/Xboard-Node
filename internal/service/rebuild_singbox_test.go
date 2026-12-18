@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/controlplane"
+	"github.com/cedar2025/xboard-node/internal/kernel"
+	"github.com/cedar2025/xboard-node/internal/kernel/singbox"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"golang.org/x/net/proxy"
 )
@@ -178,4 +181,110 @@ func TestSingBoxFailedRebuildRestoresWithoutGap(t *testing.T) {
 	if took > time.Second || refused.Load() > 0 {
 		t.Fatalf("failed attempt blocked the loop %v and left the old port closed (%d refused dials)", took, refused.Load())
 	}
+}
+
+// Acceptance 9: a revocation queued while a same-port rebuild runs ends the
+// revoked user's tunnel at once and is not served by the new listener. The
+// other user's tunnel keeps working, and the port serves new connections
+// without waiting for the old instance to drain.
+func TestSingBoxSamePortRebuildWithQueuedRevocation(t *testing.T) {
+	ctx := context.Background()
+	const uuidA, uuidB = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	target := echoTarget(t)
+	reserve, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := reserve.Addr().(*net.TCPAddr).Port
+	reserve.Close()
+	cfg := &config.Config{Kernel: config.KernelConfig{Type: "singbox", ConfigDir: t.TempDir(), LogLevel: "error",
+		CustomRoute: []map[string]any{{"ip_cidr": []string{"127.0.0.1/32"}, "outbound": "direct"}}}}
+	s := NewWithControlPlane(cfg, &kernelTestControlPlane{})
+	hooked := &preflightHook{SingBox: s.kernel.(*singbox.SingBox)}
+	s.kernel = hooked
+	defer s.kernel.Stop()
+	s.mailbox.MarkReady()
+	s.updateUserState([]model.UserSpec{{ID: 1, UUID: uuidA}, {ID: 2, UUID: uuidB}})
+	spec := &model.NodeSpec{Protocol: "socks", ListenIP: "127.0.0.1", ServerPort: port}
+	s.applyConfigUpdate(ctx, spec)
+	if !s.kernel.IsRunning() {
+		t.Fatal("node did not start")
+	}
+	dial := func(uuid string) (net.Conn, error) {
+		d, _ := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", port), &proxy.Auth{User: uuid, Password: uuid}, &net.Dialer{Timeout: time.Second})
+		return d.Dial("tcp", target)
+	}
+	echo := func(c net.Conn) error {
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Write([]byte("ping")); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(c, make([]byte, 4))
+		return err
+	}
+	liveA, err := dial(uuidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveA.Close()
+	liveB, err := dial(uuidB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveB.Close()
+	if echo(liveA) != nil || echo(liveB) != nil {
+		t.Fatal("tunnels do not work before the rebuild")
+	}
+
+	// The revocation reaches the mailbox while the rebuild checks the new
+	// config, after the running listener got its last user update.
+	hooked.onCheck = func() {
+		hooked.onCheck = nil
+		s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUserDelta, DeltaAction: "remove",
+			DeltaUsers: []model.UserSpec{{ID: 2, UUID: uuidB}}})
+	}
+	changed := *spec
+	// A new outbound needs a restart; the port stays the same.
+	changed.CustomOutbounds = []model.OutboundConfig{{Tag: "spare", Protocol: "http", Settings: map[string]any{"server": "127.0.0.1", "server_port": 2}}}
+	began := time.Now()
+	s.applyConfigUpdate(ctx, &changed)
+	if s.pendingConfig != nil || computeConfigHash(s.lastConfig) != computeConfigHash(&changed) {
+		t.Fatal("rebuild was not applied")
+	}
+	if err := echo(liveB); err == nil {
+		t.Fatal("revoked user's tunnel survived the rebuild")
+	}
+	closedB := time.Since(began)
+	if err := echo(liveA); err != nil {
+		t.Fatalf("other user's tunnel broke: %v", err)
+	}
+	freshA, err := dial(uuidA)
+	if err != nil {
+		t.Fatalf("port did not serve right after the rebuild: %v", err)
+	}
+	freshA.Close()
+	if c, err := dial(uuidB); err == nil {
+		c.Close()
+		t.Fatal("new listener accepted the queued revocation's credential")
+	}
+	t.Logf("revoked tunnel closed %v after the rebuild began", closedB)
+	if closedB > 1500*time.Millisecond {
+		t.Fatalf("revoked tunnel took %v to close", closedB)
+	}
+	s.drainMailbox(ctx)
+	if hasUser(s.lastUsers, 2) || !s.kernel.IsRunning() {
+		t.Fatal("queued revocation was not applied afterwards")
+	}
+}
+
+type preflightHook struct {
+	*singbox.SingBox
+	onCheck func()
+}
+
+func (k *preflightHook) CheckConfig(spec *model.NodeSpec, users []model.UserSpec, tls kernel.TLSCert) error {
+	if k.onCheck != nil {
+		k.onCheck()
+	}
+	return k.SingBox.CheckConfig(spec, users, tls)
 }

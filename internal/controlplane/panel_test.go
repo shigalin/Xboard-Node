@@ -16,7 +16,7 @@ func TestPanelControlPlaneInitialRejectsInvalidCustomOutbounds(t *testing.T) {
 	defer server.Close()
 
 	cp := NewPanelControlPlane(config.PanelConfig{URL: server.URL, Token: "token", NodeID: 1}, config.WSConfig{}, config.KernelConfig{Type: "singbox"})
-	_, err := cp.Initial(context.Background(), nil, nil, nil)
+	_, err := cp.Initial(context.Background(), nil)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

@@ -317,7 +317,7 @@ func TestReturningClientIsJudgedByTheLimitOfTheLastUserUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		users := func(limit int) []model.UserSpec { return []model.UserSpec{{ID: 42, UUID: "u", DeviceLimit: limit}} }
-		s.prepareUserState(users(test.before))
+		s.updateUserState(users(test.before))
 		lease, err := s.devices.Acquire(42, "u", "192.0.2.1", test.before)
 		if err != nil {
 			t.Fatal(err)
@@ -327,7 +327,7 @@ func TestReturningClientIsJudgedByTheLimitOfTheLastUserUpdate(t *testing.T) {
 		source := limiter.TCPSource{Port: 443, Client: netip.MustParseAddrPort("192.0.2.1:1000")}
 		lease.SetSource(source)
 		s.devices.UpdatePeers(limiter.TCPPeers{source: {Silent: time.Minute, Unanswered: 3}})
-		s.prepareUserState(users(test.after))
+		s.updateUserState(users(test.after))
 		if _, err := s.devices.Acquire(42, "u", "198.51.100.2", test.after); err != nil {
 			t.Fatal(err)
 		}

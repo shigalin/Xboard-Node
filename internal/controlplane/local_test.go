@@ -16,7 +16,7 @@ func TestLocalControlPlaneInitial(t *testing.T) {
 			Users: []config.StandaloneUser{{ID: 1, UUID: "secret"}},
 		},
 	})
-	bootstrap, err := cp.Initial(context.Background(), nil, nil, nil)
+	bootstrap, err := cp.Initial(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("Initial: %v", err)
 	}

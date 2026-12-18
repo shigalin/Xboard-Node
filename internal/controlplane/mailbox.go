@@ -14,8 +14,19 @@ type MailboxState struct {
 	Config *model.NodeSpec
 	// ConfigErr is set when the latest config event could not be applied to
 	// this node; any earlier buffered config was withdrawn with it.
-	ConfigErr      error
-	Users          []model.UserSpec
+	ConfigErr error
+	Users     []model.UserSpec
+	// DeltaUserIDs lists the IDs that pushed deltas named. It is nil when a
+	// full snapshot set Users.
+	DeltaUserIDs []int
+	// Regranted marks identities that were removed or replaced within the
+	// batch and authorized again. Their previous sessions must end.
+	Regranted map[int]struct{}
+	// StatusChanged reports push connectivity since the last drain.
+	// Disconnected is set if any disconnect happened, Connected is the latest.
+	StatusChanged  bool
+	Connected      bool
+	Disconnected   bool
 	Devices        panel.DevicesResponse
 	FetchDevices   bool
 	DeviceBans     map[int]int64
@@ -36,6 +47,12 @@ type NodeMailbox struct {
 	configErr      error
 	users          []model.UserSpec // pending full snapshot, including an empty list
 	userDeltas     map[int]mailboxUserDelta
+	fullIndex      map[int]string // lazy, only for overlapping updates
+	regranted      map[int]struct{}
+	statusKnown    bool // false until the first report or SeedStatus
+	statusChanged  bool
+	connected      bool
+	disconnected   bool
 	devices        panel.DevicesResponse
 	fetchDevices   bool
 	deviceBans     map[int]int64
@@ -62,6 +79,77 @@ func (m *NodeMailbox) MarkReady() {
 	m.notify()
 }
 
+// recordGrant keeps an interruption that last-writer-wins would erase: a
+// grant after a pending removal or key change. Limits do not change identity.
+func (m *NodeMailbox) recordGrant(u model.UserSpec) {
+	if prev, ok := m.userDeltas[u.ID]; ok {
+		if !prev.removed && prev.user.UUID == u.UUID {
+			return
+		}
+	} else {
+		if m.users == nil {
+			return
+		}
+		if m.fullIndex == nil {
+			m.fullIndex = make(map[int]string, len(m.users))
+			for _, v := range m.users {
+				m.fullIndex[v.ID] = v.UUID
+			}
+		}
+		if uuid, ok := m.fullIndex[u.ID]; ok && uuid == u.UUID {
+			return
+		}
+	}
+	if m.regranted == nil {
+		m.regranted = make(map[int]struct{})
+	}
+	m.regranted[u.ID] = struct{}{}
+}
+
+// SeedStatus tells a new mailbox what the shared push connection already
+// is, so that a later report of the same state is not taken for a change.
+func (m *NodeMailbox) SeedStatus(connected bool) {
+	m.mu.Lock()
+	m.statusKnown, m.connected = true, connected
+	m.mu.Unlock()
+}
+
+// ForgetStatus makes the next report count as a change. The service calls
+// it when it adopts a new push client, whose first report says where that
+// client stands, whatever the previous one last reported.
+func (m *NodeMailbox) ForgetStatus() {
+	m.mu.Lock()
+	m.statusKnown = false
+	m.mu.Unlock()
+}
+
+// ApplyStatus records a change in push connectivity. The transport repeats
+// "disconnected" after every failed dial (panel/ws.go Run); only the first
+// one is a disconnect, and consumers act on it once. A disconnect discards
+// the buffered device snapshot: the panel drops this node's devices when
+// the socket closes. Bans and fetch requests are kept.
+func (m *NodeMailbox) ApplyStatus(status StatusChange) {
+	m.mu.Lock()
+	changed := !m.statusKnown || m.connected != status.Connected
+	if !changed && !status.NeedsResync {
+		m.mu.Unlock()
+		return
+	}
+	if changed {
+		m.statusKnown = true
+		m.statusChanged = true
+		m.connected = status.Connected
+		if !status.Connected {
+			m.disconnected = true
+			m.devices = panel.DevicesResponse{}
+			m.dirtyDevices = false
+		}
+	}
+	m.needsReconcile = m.needsReconcile || status.NeedsResync
+	m.mu.Unlock()
+	m.notify()
+}
+
 func (m *NodeMailbox) Apply(event Event) {
 	m.mu.Lock()
 	changed := false
@@ -83,6 +171,12 @@ func (m *NodeMailbox) Apply(event Event) {
 		}
 	case EventSyncUsers:
 		if event.Users != nil {
+			if m.users != nil || len(m.userDeltas) > 0 {
+				for _, user := range event.Users {
+					m.recordGrant(user)
+				}
+			}
+			m.fullIndex = nil
 			m.users = cloneUsers(event.Users)
 			m.userDeltas = nil // This snapshot supersedes all earlier deltas.
 			changed = true
@@ -122,6 +216,9 @@ func (m *NodeMailbox) Apply(event Event) {
 					m.userDeltas = make(map[int]mailboxUserDelta)
 				}
 				for _, user := range event.DeltaUsers {
+					if event.DeltaAction == "add" {
+						m.recordGrant(user)
+					}
 					m.userDeltas[user.ID] = mailboxUserDelta{user: user, removed: event.DeltaAction == "remove"}
 				}
 			}
@@ -143,6 +240,24 @@ func (m *NodeMailbox) notify() {
 }
 
 func (m *NodeMailbox) NotifyCh() <-chan struct{} { return m.notifyCh }
+
+// PendingUsers previews, without consuming anything, the list a drain would
+// produce from baseline and the identities interrupted on the way. ok is
+// false when no user change is pending or its result is unknown.
+func (m *NodeMailbox) PendingUsers(baseline []model.UserSpec) (users []model.UserSpec, regranted map[int]struct{}, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	users = baseline
+	if m.users != nil {
+		users = m.users
+	} else if len(m.userDeltas) == 0 || baseline == nil {
+		return nil, nil, false
+	}
+	if len(m.userDeltas) > 0 {
+		users = applyUserDeltas(users, maps.Clone(m.userDeltas))
+	}
+	return slices.Clone(users), maps.Clone(m.regranted), true
+}
 
 // DrainIfReady applies pending deltas to the latest users known by the service
 // unless the mailbox has a newer full WebSocket snapshot. A nil baseline means
@@ -167,12 +282,18 @@ func (m *NodeMailbox) DrainIfReady(users []model.UserSpec) MailboxState {
 	if len(m.userDeltas) > 0 && users == nil {
 		state.NeedsReconcile = true
 	} else if len(m.userDeltas) > 0 {
+		if m.users == nil {
+			state.DeltaUserIDs = slices.Collect(maps.Keys(m.userDeltas))
+		}
 		state.Users = applyUserDeltas(users, m.userDeltas)
 		state.HasUsers = true
 	} else if state.HasUsers {
 		state.Users = users
 	}
-	m.users, m.userDeltas = nil, nil
+	state.Regranted, m.regranted = m.regranted, nil
+	m.users, m.userDeltas, m.fullIndex = nil, nil, nil
+	state.StatusChanged, state.Connected, state.Disconnected = m.statusChanged, m.connected, m.disconnected
+	m.statusChanged, m.disconnected = false, false
 	if m.dirtyDevices && m.devices.Users != nil {
 		state.Devices = m.devices
 		state.HasDevices = true

@@ -205,7 +205,7 @@ type queuedMailboxBootstrap struct {
 	bootstrap controlplane.Bootstrap
 }
 
-func (p *queuedMailboxBootstrap) Initial(context.Context, func() map[string]interface{}, chan<- controlplane.Event, chan<- controlplane.StatusChange) (controlplane.Bootstrap, error) {
+func (p *queuedMailboxBootstrap) Initial(context.Context, func() map[string]interface{}) (controlplane.Bootstrap, error) {
 	return p.bootstrap, nil
 }
 
@@ -504,14 +504,13 @@ func TestMachineMailboxStartsWithCoalescedUsers(t *testing.T) {
 		{ID: 1, UUID: "11111111-1111-4111-8111-111111111111"},
 		{ID: 2, UUID: "22222222-2222-4222-8222-222222222222"},
 	})
-	s.machineMailbox = controlplane.NewNodeMailbox()
-	s.machineMailbox.MarkReady()
-	s.machineMailbox.Apply(controlplane.Event{Type: controlplane.EventSyncConfig,
+	s.mailbox.MarkReady()
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncConfig,
 		Config: &model.NodeSpec{Protocol: "vmess", ServerPort: 20001}})
-	s.machineMailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUserDelta,
+	s.mailbox.Apply(controlplane.Event{Type: controlplane.EventSyncUserDelta,
 		DeltaAction: "remove", DeltaUsers: []model.UserSpec{{ID: 2}}})
-	s.drainMachineMailbox(ctx)
-	if !s.kernel.IsRunning() || len(s.lastUsers) != 1 || s.wsUserRevision != 1 {
-		t.Fatal("machine config did not start with the coalesced users and advance the WS revision")
+	s.drainMailbox(ctx)
+	if !s.kernel.IsRunning() || len(s.lastUsers) != 1 {
+		t.Fatal("machine config did not start with the coalesced users")
 	}
 }

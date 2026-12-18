@@ -17,6 +17,9 @@ type PanelControlPlane struct {
 	wsCfg  config.WSConfig
 	kcfg   config.KernelConfig
 	client *panel.Client
+	// One mailbox per node outlives each push client, so a client created
+	// by discovery keeps the history of the one it replaces.
+	mailbox *NodeMailbox
 }
 
 type panelPushClient struct {
@@ -25,10 +28,11 @@ type panelPushClient struct {
 
 func NewPanelControlPlane(panelCfg config.PanelConfig, wsCfg config.WSConfig, kcfg config.KernelConfig) *PanelControlPlane {
 	return &PanelControlPlane{
-		cfg:    panelCfg,
-		wsCfg:  wsCfg,
-		kcfg:   kcfg,
-		client: panel.NewClient(panelCfg),
+		cfg:     panelCfg,
+		wsCfg:   wsCfg,
+		kcfg:    kcfg,
+		client:  panel.NewClient(panelCfg),
+		mailbox: NewNodeMailbox(),
 	}
 }
 
@@ -37,7 +41,7 @@ func (p *PanelControlPlane) SupportsDiscovery() bool     { return true }
 func (p *PanelControlPlane) SupportsReporting() bool     { return true }
 func (p *PanelControlPlane) SupportsDeviceReports() bool { return true }
 
-func (p *PanelControlPlane) Initial(ctx context.Context, metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange) (Bootstrap, error) {
+func (p *PanelControlPlane) Initial(ctx context.Context, metricsFn func() map[string]interface{}) (Bootstrap, error) {
 	hs, err := p.client.HandshakeWithDeviceSequence()
 	if err != nil {
 		return Bootstrap{}, fmt.Errorf("handshake: %w", err)
@@ -48,9 +52,10 @@ func (p *PanelControlPlane) Initial(ctx context.Context, metricsFn func() map[st
 		PullInterval:       hs.Settings.PullInterval,
 		DeviceSequenceBase: hs.DeviceSequenceBase,
 		DeviceHandoff:      hs.DeviceHandoff,
+		Mailbox:            p.mailbox,
 	}
 	if hs.WebSocket.Enabled && hs.WebSocket.WSURL != "" {
-		bootstrap.Push = p.newPushClient(metricsFn, events, statuses, hs.WebSocket.WSURL)
+		bootstrap.Push = p.newPushClient(metricsFn, hs.WebSocket.WSURL)
 		return bootstrap, nil
 	}
 
@@ -140,7 +145,7 @@ func (p *PanelControlPlane) SyncDeviceBans(ctx context.Context, reports map[int]
 	return p.client.SyncDeviceBans(ctx, reports, duration)
 }
 
-func (p *PanelControlPlane) Discover(ctx context.Context, metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange) (PushClient, error) {
+func (p *PanelControlPlane) Discover(ctx context.Context, metricsFn func() map[string]interface{}) (PushClient, error) {
 	hs, err := p.client.Handshake()
 	if err != nil {
 		return nil, fmt.Errorf("handshake: %w", err)
@@ -151,7 +156,7 @@ func (p *PanelControlPlane) Discover(ctx context.Context, metricsFn func() map[s
 	default:
 	}
 	if hs.WebSocket.Enabled && hs.WebSocket.WSURL != "" {
-		return p.newPushClient(metricsFn, events, statuses, hs.WebSocket.WSURL), nil
+		return p.newPushClient(metricsFn, hs.WebSocket.WSURL), nil
 	}
 	return nil, nil
 }
@@ -173,7 +178,7 @@ func (p *PanelControlPlane) Metrics() APIMetrics {
 	return APIMetrics{Success: api.Success, Failure: api.Failure}
 }
 
-func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{}, events chan<- Event, statuses chan<- StatusChange, wsURL string) PushClient {
+func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{}, wsURL string) PushClient {
 	cfg := panel.WSClientConfig{
 		StatusInterval:   time.Duration(p.wsCfg.StatusInterval) * time.Second,
 		HandshakeTimeout: time.Duration(p.wsCfg.HandshakeTimeout) * time.Second,
@@ -191,21 +196,10 @@ func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{
 				nlog.Core().Warn("invalid ws event config, dropping event", "type", event.Type, "error", err)
 				return
 			}
-			select {
-			case events <- translated:
-			default:
-				nlog.Core().Warn("ws event channel full, dropping event", "type", translated.Type)
-				select {
-				case statuses <- StatusChange{Connected: true, NeedsResync: true}:
-				default:
-				}
-			}
+			p.mailbox.Apply(translated)
 		},
 		func(status panel.WSStatusChange) {
-			select {
-			case statuses <- StatusChange{Connected: status.Connected}:
-			default:
-			}
+			p.mailbox.ApplyStatus(StatusChange{Connected: status.Connected})
 		},
 		metricsFn,
 	)

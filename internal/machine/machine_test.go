@@ -376,16 +376,13 @@ func TestStaleMachineNodeCleanupDoesNotRemoveReplacement(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	replacement := &nodeHandle{cancel: cancel, mailbox: controlplane.NewNodeMailbox()}
-	status := make(chan controlplane.StatusChange, 1)
 	o.nodes[2] = replacement
 	o.mailboxes[2] = replacement.mailbox
-	o.statuses[2] = status
 
 	o.unregisterNode(2, old)
-	o.registerNode(2, old, make(chan controlplane.StatusChange, 1))
 	o.stopNode(2, old)
 
-	if o.nodes[2] != replacement || o.mailboxes[2] != replacement.mailbox || o.statuses[2] != status {
+	if o.nodes[2] != replacement || o.mailboxes[2] != replacement.mailbox {
 		t.Fatal("stale node altered replacement mappings")
 	}
 	select {
@@ -402,7 +399,6 @@ func TestMachineStopAllWaitsForCleanupAndPreventsRestarts(t *testing.T) {
 	h := &nodeHandle{cancel: cancel, done: make(chan struct{}), mailbox: controlplane.NewNodeMailbox()}
 	o.nodes[2] = h
 	o.mailboxes[2] = h.mailbox
-	o.statuses[2] = make(chan controlplane.StatusChange, 1)
 	go func() {
 		<-ctx.Done()
 		o.unregisterNode(2, h)
@@ -410,7 +406,7 @@ func TestMachineStopAllWaitsForCleanupAndPreventsRestarts(t *testing.T) {
 	}()
 
 	o.stopAll()
-	if len(o.nodes) != 0 || len(o.mailboxes) != 0 || len(o.statuses) != 0 {
+	if len(o.nodes) != 0 || len(o.mailboxes) != 0 {
 		t.Fatal("stopAll returned before node mappings were cleaned up")
 	}
 	o.startNode(context.Background(), panel.MachineNode{ID: 2})
@@ -484,5 +480,97 @@ nodes:
 	state := mb.DrainIfReady(nil)
 	if !state.HasConfig || state.Config.KernelType != "singbox" {
 		t.Fatalf("WebSocket did not use the same override as REST: %v", state.ConfigErr)
+	}
+}
+
+// Acceptance 12: the shared connectivity reaches a node from the moment it
+// is started, before its service drains the mailbox. A device snapshot
+// queued before a disconnect cannot overwrite the node's REST bootstrap.
+func TestMachineStatusReachesNodeBeforeFirstDrain(t *testing.T) {
+	o := New(&config.Config{Machine: &config.MachineConfig{MachineID: 1}})
+	starting, other := controlplane.NewNodeMailbox(), controlplane.NewNodeMailbox()
+	o.mailboxes[2], o.mailboxes[3] = starting, other
+	starting.Apply(controlplane.Event{Type: controlplane.EventSyncDevices,
+		Devices: panel.DevicesResponse{Users: map[int][]string{1: {"192.0.2.9"}}}})
+	o.onWSStatus(panel.WSStatusChange{Connected: false})
+	starting.MarkReady()
+	other.MarkReady()
+	if st := starting.DrainIfReady(nil); st.HasDevices || !st.Disconnected {
+		t.Fatalf("starting node: %+v", st)
+	}
+	if st := other.DrainIfReady(nil); !st.Disconnected || st.HasDevices {
+		t.Fatalf("other node: %+v", st)
+	}
+}
+
+// Acceptance 14: shared WS pushes are routed by node ID before each drain.
+func TestSyncMailboxesAreIsolated(t *testing.T) {
+	o := New(&config.Config{Machine: &config.MachineConfig{MachineID: 1}})
+	for _, id := range []int{2, 3} {
+		o.mailboxes[id] = controlplane.NewNodeMailbox()
+		o.mailboxes[id].MarkReady()
+	}
+	for _, id := range []int{2, 3} {
+		o.onWSEvent(panel.WSEvent{NodeID: id, Type: panel.WSEventSyncUsers, Users: []panel.User{{ID: id}}})
+		o.onWSEvent(panel.WSEvent{NodeID: id, Type: panel.WSEventSyncDevices, Devices: panel.DevicesResponse{Users: map[int][]string{id: {"192.0.2.1"}}}})
+		for node, mb := range o.mailboxes {
+			st := mb.DrainIfReady(nil)
+			if node == id {
+				if !st.HasUsers || len(st.Users) != 1 || st.Users[0].ID != id || !st.HasDevices || len(st.Devices.Users[id]) != 1 {
+					t.Fatal("target node missed its push")
+				}
+			} else if st.HasUsers || st.HasDevices || st.NeedsReconcile {
+				t.Fatal("push reached another node")
+			}
+		}
+	}
+}
+
+// A node registered while the shared connection is down starts from that
+// state: the next "still down" report is not a disconnect for it, a real
+// connect and disconnect are.
+func TestMachineNodeStartsFromCurrentConnectionState(t *testing.T) {
+	release := make(chan struct{})
+	reached := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/server/config" {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	o := New(&config.Config{
+		Panel:   config.PanelConfig{URL: server.URL},
+		Machine: &config.MachineConfig{MachineID: 1, Token: "test-token"},
+		Kernel:  config.KernelConfig{Type: "xray", ConfigDir: t.TempDir()},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		close(release)
+		o.stopAll()
+	}()
+	o.startNode(ctx, panel.MachineNode{ID: 2, Type: "vless", Name: "test"})
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("node did not reach Initial")
+	}
+	o.mu.Lock()
+	mb := o.nodes[2].mailbox
+	o.mu.Unlock()
+	mb.MarkReady()
+	o.onWSStatus(panel.WSStatusChange{Connected: false}) // failed dial
+	if st := mb.DrainIfReady(nil); st.StatusChanged || st.Disconnected {
+		t.Fatalf("still-down report became a disconnect: %+v", st)
+	}
+	o.onWSStatus(panel.WSStatusChange{Connected: true})
+	o.onWSStatus(panel.WSStatusChange{Connected: false})
+	if st := mb.DrainIfReady(nil); !st.StatusChanged || !st.Disconnected || st.Connected {
+		t.Fatalf("real disconnect was not delivered: %+v", st)
 	}
 }
