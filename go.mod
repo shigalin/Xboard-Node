@@ -33,7 +33,7 @@ require (
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213145502-4f499931b16e
 	github.com/sagernet/sing-shadowtls v0.2.2-0.20261130041900-48a23e99c5db
 	github.com/sagernet/sing-snell v0.0.0-20261130040758-408285b2f496
-	github.com/sagernet/sing-tun v0.9.7-0.20261217041505-f007fa411c3f
+	github.com/sagernet/sing-tun v0.9.7-0.20261217104837-1f4fbb5fdec8
 	github.com/shirou/gopsutil/v4 v4.26.2
 	github.com/xtls/xray-core v1.260327.0
 	golang.org/x/net v0.65.0
@@ -293,12 +293,12 @@ require (
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
 )
 
-replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261218063338-cb1752424523
+replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261218140830-7c67fd1a6a3c
 
-replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261218063338-cb1752424523
+replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261218140830-7c67fd1a6a3c
 
-replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261218050540-1851a8b59e5d
+replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261218144252-8d347ec17d37
 
-replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261218063338-cb1752424523
+replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261218140830-7c67fd1a6a3c
 
-replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261218063338-cb1752424523
+replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261218140830-7c67fd1a6a3c
