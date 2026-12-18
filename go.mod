@@ -293,12 +293,12 @@ require (
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
 )
 
-replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261218050750-f56adce0c89d
+replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261218063338-cb1752424523
 
-replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261218050750-f56adce0c89d
+replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261218063338-cb1752424523
 
 replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261218050540-1851a8b59e5d
 
-replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261218050750-f56adce0c89d
+replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261218063338-cb1752424523
 
-replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261218050750-f56adce0c89d
+replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261218063338-cb1752424523
