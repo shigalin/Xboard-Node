@@ -44,6 +44,7 @@ type SingBox struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	http       httpSessions
 	users      []model.UserSpec
 	nodeConfig *model.NodeSpec
 	tls        kernel.TLSCert
@@ -149,7 +150,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 
 	kernel.LogRealityTarget(nodeConfig, s.cfg.RealityTargets)
 	ctx, cancel := context.WithCancel(context.Background())
-	ctx = boxContext(ctx)
+	ctx = s.http.boxContext(ctx)
 
 	// Save old state before creating the new instance.
 	oldBox := s.box
@@ -168,7 +169,8 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	// already subject to device admission, speed limits and traffic accounting.
 	// The Router keeps it across Reload; a full restart builds a new Router.
 	tracker := NewConnTracker(s.devices.NewScope())
-	tracker.SetUserMap(buildUserMap(users))
+	identities := buildUserMap(users)
+	tracker.SetUserMap(identities)
 	tracker.SetListener(nodeConfig)
 	if s.speedLimitFunc != nil {
 		tracker.SetSpeedLimitFunc(s.speedLimitFunc)
@@ -191,7 +193,6 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	s.box = instance
 	s.ctx = ctx
 	s.cancel = cancel
-	s.users = users
 	s.nodeConfig = nodeConfig
 	s.tls = tls
 	s.connTracker = tracker
@@ -200,10 +201,10 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	}
 	s.sharedKey, s.routeKey, s.exclusive = keys.shared, keys.route, keys.exclusive
 	s.released = false
-	s.devices.UpdateUsers(users)
 
 	// Recycle old instance in background — drain then close.
 	s.retireBoxLocked(oldBox, oldCancel, oldCtx, oldTracker)
+	s.commitUsersLocked(users, identities)
 
 	nlog.Core().Debug("sing-box started", "users", len(users))
 	return nil
@@ -521,6 +522,37 @@ func (s *SingBox) parseOptionsLocked(spec *model.NodeSpec, users []model.UserSpe
 	return cfgMap, opts, nil
 }
 
+// An empty panel list means everyone has been revoked. Apply this before
+// Start, including when a certificate change or rollback recreates a listener.
+type nodeInboundRegistry struct{ adapter.InboundRegistry }
+
+func (r nodeInboundRegistry) Create(ctx context.Context, router adapter.Router, logger singLog.ContextLogger, tag, kind string, options any) (adapter.Inbound, error) {
+	var denyAll bool
+	switch opts := options.(type) {
+	case *option.SocksInboundOptions:
+		denyAll = len(opts.Users) == 0
+	case *option.ShadowsocksInboundOptions:
+		// Keep the node in multi-user mode. Falling back to single-user
+		// mode can accept the server key alone, or no credentials at all.
+		if len(opts.Users) == 0 {
+			managed := *opts
+			managed.Managed = true
+			options = &managed
+		}
+	}
+	in, err := r.InboundRegistry.Create(ctx, router, logger, tag, kind, options)
+	if err != nil || !denyAll {
+		return in, err
+	}
+	// sing-box protocol/socks/user.go: unlike an empty constructor, an
+	// empty update installs an authenticator that rejects everyone.
+	handled, err := updateInboundUsers(in, option.Inbound{Options: options})
+	if !handled {
+		return nil, fmt.Errorf("cannot enforce empty user list for %s", kind)
+	}
+	return in, err
+}
+
 // updateInboundUsers swaps an inbound's users in place when it supports it.
 func updateInboundUsers(existing adapter.Inbound, inb option.Inbound) (bool, error) {
 	switch v := existing.(type) {
@@ -569,6 +601,8 @@ func updateInboundUsers(existing adapter.Inbound, inb option.Inbound) (bool, err
 		case *option.NaiveInboundOptions:
 			return true, v.UpdateUsers(opts.Users)
 		case *option.SocksInboundOptions:
+			return true, v.UpdateUsers(opts.Users)
+		case *option.HTTPInboundOptions:
 			return true, v.UpdateUsers(opts.Users)
 		case *option.HTTPMixedInboundOptions:
 			return true, v.UpdateUsers(opts.Users)
@@ -678,6 +712,13 @@ func (s *SingBox) applyInboundsLocked(next, prev []option.Inbound, mode inboundU
 func (s *SingBox) retireBoxLocked(oldBox *box.Box, oldCancel context.CancelFunc, oldCtx context.Context, oldTracker *ConnTracker) {
 	if oldBox == nil {
 		return
+	}
+	// Do not leave a window for requests on the old HTTP listener while
+	// its asynchronous drain is waiting to run.
+	for _, in := range oldBox.Inbound().Inbounds() {
+		if h, ok := in.(*httpInbound); ok {
+			_ = h.retire()
+		}
 	}
 	state := &drainingBox{tracker: oldTracker, snell: s.releasedSnell, done: make(chan struct{})}
 	s.releasedSnell = nil
@@ -803,10 +844,8 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 		s.routeKey = keys.route
 	}
 
-	// Trackers remain registered on the Router (which survives ReloadUsers).
-	// Only update the user map — do NOT re-register or traffic is double-counted.
+	// Keep the registered tracker across reloads to avoid double-counting.
 	if s.connTracker != nil {
-		s.connTracker.SetUserMap(buildUserMap(users))
 		s.connTracker.SetListener(nodeConfig)
 	}
 
@@ -814,8 +853,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	if detect.detected {
 		s.egress = detect.profile
 	}
-	s.devices.UpdateUsers(users)
-	s.users = users
+	s.refreshUsersLocked(users)
 	s.nodeConfig = nodeConfig
 	s.tls = tls
 	return nil
@@ -953,8 +991,7 @@ func (s *SingBox) RemoveUsers(users []model.UserSpec) (int, error) {
 	if err := s.reloadInboundsLocked(kept); err != nil {
 		return 0, err
 	}
-	s.devices.UpdateUsers(kept)
-	s.users = kept
+	s.refreshUsersLocked(kept)
 	return removed, nil
 }
 
@@ -978,22 +1015,32 @@ func (s *SingBox) updateUsersLocked(users []model.UserSpec) (added, removed int,
 	toAdd, toRemove := kernel.UserDiff(s.users, users)
 	added, removed = len(toAdd), len(toRemove)
 
-	if added == 0 && removed == 0 {
-		// Only limits may have changed — update tracker map.
-		if s.connTracker != nil {
-			s.connTracker.SetUserMap(buildUserMap(users))
+	if added != 0 || removed != 0 {
+		if err = s.reloadInboundsLocked(users); err != nil {
+			return 0, 0, err
 		}
-		s.devices.UpdateUsers(users)
-		s.users = users
-		return 0, 0, nil
 	}
+	s.refreshUsersLocked(users)
+	return
+}
 
-	if err = s.reloadInboundsLocked(users); err != nil {
-		return 0, 0, err
+// In-place updates reuse the running tracker. Start already populated its
+// new tracker before opening the listeners.
+func (s *SingBox) refreshUsersLocked(users []model.UserSpec) {
+	identities := buildUserMap(users)
+	if s.connTracker != nil {
+		s.connTracker.SetUserMap(identities)
 	}
+	s.commitUsersLocked(users, identities)
+}
+
+// Publish only after the entire change (including route rules) succeeded.
+// Device revocation is asynchronous. HTTP must also stop forwarding on
+// older listeners and draining boxes before the user update returns.
+func (s *SingBox) commitUsersLocked(users []model.UserSpec, identities map[string]int) {
+	s.http.commit(identities)
 	s.devices.UpdateUsers(users)
 	s.users = users
-	return
 }
 
 // reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.
@@ -1009,10 +1056,6 @@ func (s *SingBox) reloadInboundsLocked(users []model.UserSpec) error {
 	}
 	if err := s.applyInboundsLocked(opts.Inbounds, prevOpts.Inbounds, updateUsersOnly, unchangedInbounds(cfgMap, prevMap)); err != nil {
 		return err
-	}
-
-	if s.connTracker != nil {
-		s.connTracker.SetUserMap(buildUserMap(users))
 	}
 
 	nlog.Core().Debug("sing-box users hot-swapped", "users", len(users))

@@ -22,9 +22,14 @@ import (
 )
 
 func boxContext(ctx context.Context) context.Context {
+	return new(httpSessions).boxContext(ctx)
+}
+
+func (sessions *httpSessions) boxContext(ctx context.Context) context.Context {
 	registry := include.InboundRegistry()
 	inbound.Register(registry, C.TypeSnell, newSnellInbound)
-	return box.Context(ctx, registry, include.OutboundRegistry(), include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
+	inbound.Register(registry, C.TypeHTTP, sessions.newHTTPInbound)
+	return box.Context(ctx, nodeInboundRegistry{registry}, include.OutboundRegistry(), include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
 func newSnellInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.SnellInboundOptions) (adapter.Inbound, error) {

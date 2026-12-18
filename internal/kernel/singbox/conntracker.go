@@ -162,10 +162,22 @@ func (t *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 		connCtx, cancel = context.WithCancel(connCtx)
 	}
 	tc := &trackedConn{Conn: conn, us: us, lease: lease, limiter: lim, ctx: connCtx, cancel: cancel}
+	if metadata.InboundType == C.TypeHTTP {
+		if stream, ok := common.Cast[*httpStream](conn); ok {
+			tc.http = stream.req
+		}
+	}
 	if lease != nil {
 		tc.connID = lease.ID()
 		lease.SetSource(t.source(metadata, nil))
-		if !lease.Bind(func() { tc.Close() }) {
+		if !lease.Bind(func() {
+			// A kick may release the lease before a later user revocation.
+			// Interrupt both halves even if the client already closed.
+			if tc.http != nil {
+				tc.http.stop()
+			}
+			tc.Close()
+		}) {
 			return conn
 		}
 	}
@@ -345,6 +357,7 @@ func (r *RateLimitedReadCloser) Read(b []byte) (int, error) {
 
 type trackedConn struct {
 	net.Conn
+	http    *httpRequest
 	lease   *limiter.DeviceLease
 	us      *userStats // per-user traffic counters
 	connID  string
@@ -445,7 +458,15 @@ func (c *trackedConn) UnwrapReader() (io.Reader, []N.CountFunc) {
 	if c.us == nil {
 		return c.Conn, nil
 	}
-	return c.Conn, []N.CountFunc{c.makeCountFunc(&c.us.upload)} // 从入站读取 = 用户上传
+	count := c.makeCountFunc(&c.us.upload)
+	if c.http != nil && c.http.waitingForWrite() {
+		// sing-box route/conn.go kickWriteHandshake calls the counters only
+		// after successfully writing a non-empty payload. Mark the handoff
+		// before count waits for the rate limiter. An empty write has no
+		// counters and is handled on return from RouteConnectionEx.
+		return c.Conn, []N.CountFunc{func(int64) { c.http.dispatched() }, count}
+	}
+	return c.Conn, []N.CountFunc{count}
 }
 
 func (c *trackedConn) UnwrapWriter() (io.Writer, []N.CountFunc) {
