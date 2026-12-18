@@ -130,3 +130,24 @@ jobs:
             dist/xboard-node-linux-arm64
             dist/xbctl-linux-amd64
             dist/xbctl-linux-arm64
+
+  sync-dev-tag:
+    name: Sync dev tag
+    needs: [release, build-docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point dev tag at the published commit
+        shell: bash
+        run: |
+          refs=$(git ls-remote origin refs/heads/dev refs/tags/dev)
+          head=$(awk '$2 == "refs/heads/dev" {print $1}' <<< "$refs")
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping stale release: dev has moved."
+            exit 0
+          fi
+          tag=$(awk '$2 == "refs/tags/dev" {print $1}' <<< "$refs")
+          git push --force-with-lease="refs/tags/dev:$tag" origin "$GITHUB_SHA:refs/tags/dev"
