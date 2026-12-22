@@ -250,7 +250,7 @@ func checkDependencies(ctx context.Context, opts option.Options) error {
 	}
 	var finalOutbound string
 	if opts.Route != nil {
-		finalOutbound = opts.Route.Final
+		finalOutbound = opts.Route.Final.Tag
 	}
 	if err := checkDependencyGraph("outbound", outboundGraph, finalOutbound); err != nil {
 		return err
@@ -267,7 +267,11 @@ func checkDependencies(ctx context.Context, opts option.Options) error {
 		if referrer, ok := transport.(adapter.Referrer); ok {
 			outboundTags, _ := referrer.References()
 			for _, tag := range outboundTags {
-				if err := dialer.InitializeDetour(dialer.NewDetour(outbounds, tag, false)); err != nil {
+				detour, err := dialer.NewDetour(outbounds, option.OutboundReference{Tag: tag}, false)
+				if err == nil {
+					err = dialer.InitializeDetour(detour)
+				}
+				if err != nil {
 					return fmt.Errorf("DNS server %q: %w", transport.Tag(), err)
 				}
 			}
@@ -347,7 +351,7 @@ func keysOf(cfgMap M, opts *option.Options) configKeys {
 		}
 	}
 	if opts != nil {
-		detours := make([]string, len(opts.Outbounds))
+		detours := make([]option.OutboundReference, len(opts.Outbounds))
 		for i, ob := range opts.Outbounds {
 			if wrapper, ok := ob.Options.(option.DialerOptionsWrapper); ok {
 				detours[i] = wrapper.TakeDialerOptions().Detour

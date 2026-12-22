@@ -59,7 +59,7 @@ func TestPanelDetourToDirect(t *testing.T) {
 				if ob.Tag != "us-proxy" {
 					continue
 				}
-				if got := ob.Options.(option.DialerOptionsWrapper).TakeDialerOptions().Detour; got != tc.wantDetour {
+				if got := ob.Options.(option.DialerOptionsWrapper).TakeDialerOptions().Detour.Tag; got != tc.wantDetour {
 					t.Fatalf("detour = %q, want %q", got, tc.wantDetour)
 				}
 				return
@@ -250,7 +250,7 @@ func TestDetourAdjustmentNeverBreaksFirstDial(t *testing.T) {
 				if !ok {
 					continue
 				}
-				detour := wrapper.TakeDialerOptions().Detour
+				detour := wrapper.TakeDialerOptions().Detour.Tag
 				got[ob.Tag] = detour
 				if detour == "" || !proxyTagged[ob.Tag] {
 					continue

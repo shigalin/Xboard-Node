@@ -806,7 +806,7 @@ func TestPanelOutboundProxyTagBecomesDetour(t *testing.T) {
 	detour := "<missing>"
 	for _, ob := range opts.Outbounds {
 		if ob.Tag == "us-proxy" {
-			detour = ob.Options.(*option.SOCKSOutboundOptions).Detour
+			detour = ob.Options.(*option.SOCKSOutboundOptions).Detour.Tag
 		}
 	}
 	if detour != "hop" {

@@ -554,8 +554,8 @@ func dropEmptyDirectDetours(opts *option.Options, panelOutbounds []model.Outboun
 			continue
 		}
 		dialer := wrapper.TakeDialerOptions()
-		if dialer.Detour == proxyTag && emptyDirect[proxyTag] {
-			dialer.Detour = ""
+		if dialer.Detour.Tag == proxyTag && len(dialer.Detour.Parameters) == 0 && emptyDirect[proxyTag] {
+			dialer.Detour = option.OutboundReference{}
 			wrapper.ReplaceDialerOptions(dialer)
 		}
 	}
