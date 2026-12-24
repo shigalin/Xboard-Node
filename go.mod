@@ -30,10 +30,10 @@ require (
 	github.com/libdns/vultr/v2 v2.0.4
 	github.com/sagernet/sing v0.9.7-0.20261221092956-36ef201ba833
 	github.com/sagernet/sing-box v1.13.2
-	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213145502-4f499931b16e
+	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87
 	github.com/sagernet/sing-shadowtls v0.2.2-0.20261130041900-48a23e99c5db
 	github.com/sagernet/sing-snell v0.0.0-20261222102955-6be4ed9421fb
-	github.com/sagernet/sing-tun v0.9.7-0.20261222081548-f52e7506fe1f
+	github.com/sagernet/sing-tun v0.9.7-0.20261222125858-302c4921e72c
 	github.com/shirou/gopsutil/v4 v4.26.2
 	github.com/xtls/xray-core v1.260327.0
 	golang.org/x/net v0.65.0
@@ -218,16 +218,16 @@ require (
 	github.com/sagernet/quic-go v0.66.0-sing-box-mod.1.0.20261130042949-65dfae751cb1 // indirect
 	github.com/sagernet/sing-anytls v0.0.0-20261124060518-f3865241cc12 // indirect
 	github.com/sagernet/sing-cloudflared v0.1.4-0.20261222102955-90d26f53df6a // indirect
-	github.com/sagernet/sing-ikev2 v0.0.0-20261217042009-10b5bf01520b // indirect
-	github.com/sagernet/sing-mux v0.3.10-0.20261222102955-c9a25c75944c // indirect
+	github.com/sagernet/sing-ikev2 v0.0.0-20261222092754-9048c43ef92e // indirect
+	github.com/sagernet/sing-mux v0.3.10-0.20261223024355-29cb9368ad34 // indirect
 	github.com/sagernet/sing-openconnect v0.1.1-0.20261220134724-1a09e4663452 // indirect
 	github.com/sagernet/sing-openvpn v0.1.1-0.20261217042010-ab47cee6201b // indirect
-	github.com/sagernet/sing-quic v0.7.2-0.20261221041236-e658fbbcc04c // indirect
-	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261130040933-46f0d2cda3d6 // indirect
-	github.com/sagernet/sing-sstp v0.0.0-20261221022145-6364445b0f84 // indirect
-	github.com/sagernet/sing-tailscale v0.0.0-20261222081628-062206fc4668 // indirect
+	github.com/sagernet/sing-quic v0.7.2-0.20261223024356-8f876198ea59 // indirect
+	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 // indirect
+	github.com/sagernet/sing-sstp v0.0.0-20261222094048-e0309992b8c5 // indirect
+	github.com/sagernet/sing-tailscale v0.0.0-20261223125541-8ef88e000d82 // indirect
 	github.com/sagernet/sing-usbip v0.0.0-20261221003954-546702904739 // indirect
-	github.com/sagernet/sing-vmess v0.2.9-0.20261221041236-5114bdb3fcd9 // indirect
+	github.com/sagernet/sing-vmess v0.2.9-0.20261223024356-cfd88b812f47 // indirect
 	github.com/sagernet/sing-wireguard v0.0.0-20261222081551-31c33b456d95 // indirect
 	github.com/sagernet/smux v1.5.50-sing-box-mod.1 // indirect
 	github.com/sagernet/ws v0.0.0-20231204124109-acfe8907c854 // indirect
@@ -281,12 +281,12 @@ require (
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
 )
 
-replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261222162418-c3dfbe0629be
+replace github.com/sagernet/sing-box => github.com/shigalin/sing-box v1.13.2-0.20261223192209-1a079da346d2
 
-replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261222162418-c3dfbe0629be
+replace github.com/sagernet/sing-snell => github.com/shigalin/sing-box/third_party/sing-snell v0.0.0-20261223192209-1a079da346d2
 
 replace github.com/xtls/xray-core => github.com/shigalin/Xray-core v0.0.0-20261222160907-3bc403cb9581
 
-replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261222162418-c3dfbe0629be
+replace github.com/sagernet/sing-vmess => github.com/shigalin/sing-box/third_party/sing-vmess v0.0.0-20261223192209-1a079da346d2
 
-replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261222162418-c3dfbe0629be
+replace github.com/sagernet/sing-quic => github.com/shigalin/sing-box/third_party/sing-quic v0.0.0-20261223192209-1a079da346d2
