@@ -100,6 +100,7 @@ func TestNodeSpecFromPanelValidatedResolvesKernel(t *testing.T) {
 		{"hysteria v1", "xray", panel.NodeConfig{Protocol: "hysteria", Version: 1}, "singbox"},
 		{"hysteria v1 on singbox", "singbox", panel.NodeConfig{Protocol: "hysteria", Version: 1}, "singbox"},
 		{"snell", "xray", panel.NodeConfig{Protocol: "snell", Version: 5}, "singbox"},
+		{"naive", "xray", panel.NodeConfig{Protocol: "naive"}, "singbox"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node, err := NodeSpecFromPanelValidated(&tc.node, config.KernelConfig{Type: tc.configured})

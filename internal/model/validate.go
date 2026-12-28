@@ -13,6 +13,9 @@ func ValidateNodeSpec(n *NodeSpec, kcfg config.KernelConfig) error {
 		return nil
 	}
 
+	if n.Protocol == "naive" && n.TLS != 0 && n.TLS != 1 {
+		return fmt.Errorf("Naive TLS must be 1 for direct TLS or 0 for a local TLS terminator")
+	}
 	if n.Protocol == "snell" {
 		if n.PSKMode != "" && n.PSKMode != "shared" && n.PSKMode != "user" && n.PSKMode != "shared_userkey" {
 			return fmt.Errorf("unknown Snell psk_mode")
@@ -162,15 +165,14 @@ func ResolveKernelForNode(n *NodeSpec, configuredKernel string) string {
 	if normalized, err := normalizeKernelType(configuredKernel); err == nil {
 		configuredKernel = normalized
 	}
-	// Panel-managed Hysteria and Snell nodes use sing-box.
-	if n.Protocol == "hysteria" || n.Protocol == "hysteria2" || n.Protocol == "snell" {
+	switch n.Protocol {
+	case "hysteria", "hysteria2", "snell", "naive":
 		return "singbox"
-	}
-	// VLESS uses Xray regardless of the selected transport.
-	if n.Protocol == "vless" {
+	case "vless":
 		return "xray"
+	default:
+		return configuredKernel
 	}
-	return configuredKernel
 }
 
 func normalizeKernelType(value string) (string, error) {

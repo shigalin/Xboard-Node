@@ -64,6 +64,7 @@ func (sessions *httpSessions) newHTTPInbound(ctx context.Context, router adapter
 
 func (sessions *httpSessions) newNaiveInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.NaiveInboundOptions) (adapter.Inbound, error) {
 	r := sessions.newRouter(router)
+	opts.EnforceClientIP = true
 	in, err := naive.NewInbound(ctx, r, logger, tag, opts)
 	if err != nil {
 		return nil, err

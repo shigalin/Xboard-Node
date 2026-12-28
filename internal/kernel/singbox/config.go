@@ -1035,10 +1035,12 @@ func buildNaive(base M, nc *model.NodeSpec, users []model.UserSpec, tc kernel.TL
 	}
 	base["users"] = userList
 
-	if nc.TLS == 1 {
-		if tls := buildTLSConfig(nc, tc); tls != nil {
-			base["tls"] = tls
-		}
+	if nc.TLS == 0 {
+		// A local frontend terminates TLS. Never expose plaintext proxy credentials on a public listener.
+		base["listen"] = "127.0.0.1"
+		base["network"] = "tcp"
+	} else if tls := buildTLSConfig(nc, tc); tls != nil {
+		base["tls"] = tls
 	}
 	return base
 }

@@ -467,7 +467,7 @@ func (s *SingBox) CanReplaceInPlace(spec *model.NodeSpec) bool {
 	if keysOf(buildConfigWith(s.cfg, spec, s.users, s.tls, s.runningEgress), nil).exclusive {
 		return false
 	}
-	// Generated sing-box inbounds bind the wildcard address.
+	// A wildcard listener also overlaps a loopback-only Naive backend.
 	return spec.ServerPort != s.nodeConfig.ServerPort
 }
 

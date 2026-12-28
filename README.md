@@ -6,7 +6,7 @@ Node backend for [Xboard](https://github.com/cedar2025/Xboard). Supports `sing-b
 
 ## Features
 
-- Protocols: V2Ray family, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS
+- Protocols: V2Ray family, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, Naive
 - Sync: WebSocket push + REST polling dual channel
 - User controls: speed limit, device limit, alive-IP tracking, hot update
 - Deploy modes: node mode, machine mode, standalone mode
@@ -95,12 +95,29 @@ converted to Xray format. Disable multiplex and update clients accordingly
 before upgrading these nodes. Other nodes that change kernels restart their
 listeners and also require matching custom configuration.
 
+For Naive, use `tls: 1` and provide a certificate locally or through the
+panel. The [pinned sing-box inbound](https://github.com/shigalin/sing-box/blob/f8ce03ff7d75/protocol/naive/inbound.go#L98-L150)
+starts HTTPS and attempts HTTP/3. If HTTP/3 cannot start, it logs a warning
+and keeps HTTPS running. With `tls: 0` the node listens only on TCP at
+`127.0.0.1`. A frontend in the same network namespace must terminate TLS
+and forward CONNECT requests, including the authentication and padding
+headers. Clients still use HTTPS on the public port.
+
+For [device accounting](https://github.com/shigalin/sing-box/blob/f8ce03ff7d75/protocol/naive/inbound.go#L154-L171),
+the frontend must overwrite `X-Forwarded-For`
+with one verified client IPv4 or IPv6 address on every CONNECT request.
+Never append to a client-supplied header. Only a loopback peer is trusted
+on the local backend. Missing, malformed, repeated, comma-separated,
+loopback or non-unicast addresses are rejected before dispatch. Use a
+frontend that understands HTTP CONNECT. A raw TCP relay cannot set this
+header. Direct TLS connections use the socket peer and ignore forwarded IPs.
+
 Standalone mode keeps the configured kernel and does not apply panel protocol
 selection. Set `kernel.type: singbox` for sing-box-only protocols such as TUIC,
-AnyTLS, Snell, and Hysteria v1; Xray requires Hysteria version 2.
+AnyTLS, Snell, Naive, and Hysteria v1. Xray requires Hysteria version 2.
 
-The default kernel is `xray`. For panel-backed nodes, Hysteria v1/v2 and Snell
-always run on `singbox`; VLESS always runs on `xray`, regardless of transport
+The default kernel is `xray`. For panel-backed nodes, Hysteria v1/v2, Snell,
+and Naive always run on `singbox`. VLESS always runs on `xray`, regardless of transport
 or `kernel.type`. Remaining protocols respect `kernel.type`.
 In standalone mode, Hysteria2 supports Salamander and Gecko obfuscation on both
 kernels; panel-backed Hysteria2 nodes use `singbox`. Obfuscation requires a
@@ -181,8 +198,8 @@ A config that leaves the format below is passed to the kernel as written:
 the kernel may refuse to start, or the outbound may fail when it is first
 used. Keep to the format and the rules in this section.
 
-Which kernel a panel node runs: VLESS runs on Xray; Hysteria and Snell run on
-sing-box; every other protocol runs on `kernel.type` (default `xray`).
+For panel nodes, VLESS runs on Xray. Hysteria, Snell, and Naive run on
+sing-box. Every other protocol uses `kernel.type` (default `xray`).
 
 **Panel `custom_outbounds`.** Each entry has `tag`, `protocol`, `settings`
 and, to dial through another outbound, `proxy_tag`. Only `settings` differs

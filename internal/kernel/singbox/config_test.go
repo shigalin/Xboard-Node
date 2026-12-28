@@ -641,6 +641,17 @@ func TestBuildInbound_Naive(t *testing.T) {
 
 	tls := inbound["tls"].(M)
 	assertMapValue(t, tls, "enabled", true)
+	if _, ok := inbound["network"]; ok {
+		t.Fatal("Naive with TLS must keep the default TCP and UDP listeners")
+	}
+
+	nc.TLS = 0
+	backend := buildInbound(testNodeSpec(nc), testUsers, kernel.TLSCert{})
+	assertMapValue(t, backend, "network", "tcp")
+	assertMapValue(t, backend, "listen", "127.0.0.1")
+	if _, ok := backend["tls"]; ok {
+		t.Fatal("Naive behind a TLS terminator must not enable TLS on the backend")
+	}
 }
 
 // --- Socks ---

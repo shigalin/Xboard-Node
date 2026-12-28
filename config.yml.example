@@ -1,6 +1,6 @@
 # Xboard Node Configuration
 # Top-level settings are inherited by all instances. Instance overrides take precedence.
-# For panel nodes, Hysteria v1/v2 and Snell select singbox; VLESS always selects xray.
+# Panel nodes use singbox for Hysteria v1/v2, Snell, and Naive. VLESS always uses xray.
 # Other protocols respect kernel.type; transport settings do not select a different kernel.
 # The YAML file is not rewritten; native custom configs must match the selected kernel.
 
